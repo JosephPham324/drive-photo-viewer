@@ -95,18 +95,12 @@ jobs:
             SERVICE_NAME="drive-gallery"
 
             sudo mkdir -p "$INSTALL_DIR"
-            if [ -f "$INSTALL_DIR/appsettings.Production.json" ]; then
-              cp "$INSTALL_DIR/appsettings.Production.json" /tmp/drive-gallery-publish/appsettings.Production.json
-            fi
 
             if sudo systemctl is-active --quiet "$SERVICE_NAME"; then
               sudo systemctl stop "$SERVICE_NAME"
             fi
 
             sudo rsync -av --delete --exclude='appsettings.Production.json' /tmp/drive-gallery-publish/ "$INSTALL_DIR/"
-            if [ -f /tmp/drive-gallery-publish/appsettings.Production.json ]; then
-              sudo cp /tmp/drive-gallery-publish/appsettings.Production.json "$INSTALL_DIR/appsettings.Production.json"
-            fi
 
             sudo chown -R www-data:www-data "$INSTALL_DIR"
             sudo chmod 755 "$INSTALL_DIR"
