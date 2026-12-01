@@ -1,0 +1,32 @@
+[Unit]
+Description=Drive Gallery API (.NET 8 Minimal API Proxy)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/drive-gallery
+ExecStart=/var/www/drive-gallery/DriveGalleryApi
+Restart=always
+RestartSec=10
+KillSignal=SIGINT
+SyslogIdentifier=drive-gallery
+
+# Production environment variables
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5050
+Environment=DOTNET_PRINT_TELEMETRY_MESSAGE=false
+
+# Optional overrides if not using appsettings.Production.json:
+# Environment=GoogleDrive__ApiKey=YOUR_API_KEY
+# Environment=GoogleDrive__FolderId=YOUR_FOLDER_ID
+# Environment=GoogleDrive__AdminSecret=YOUR_ADMIN_SECRET
+
+# Security sandbox hardening
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

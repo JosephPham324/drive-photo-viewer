@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/backend/">
+    <Project Path="backend/DriveGalleryApi.Tests/DriveGalleryApi.Tests.csproj" />
+    <Project Path="backend/DriveGalleryApi/DriveGalleryApi.csproj" />
+  </Folder>
+</Solution>

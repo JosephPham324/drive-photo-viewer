@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Photo Gallery | Powered by Google Drive & .NET 8</title>
+  <meta name="description" content="A headless Google Drive photo gallery powered by ASP.NET Core 8 Minimal API and GitHub Pages.">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%236366f1'><path d='M4 5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H4zm14 3a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM4 17l5-6 3.5 4.5 2.5-3 5 6.5H4z'/></svg>">
+</head>
+<body>
+  <!-- Header -->
+  <header class="gallery-header">
+    <div class="header-container">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="3" width="18" height="18" rx="3" ry="3"></rect>
+          <circle cx="8.5" cy="8.5" r="1.5"></circle>
+          <polyline points="21 15 16 10 5 21"></polyline>
+        </svg>
+        <div class="brand-text">
+          <h1>Drive Gallery</h1>
+          <p class="subtitle">Cloud-backed static photo showcase</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span id="photoCountBadge" class="badge">Loading...</span>
+        <button id="refreshBtn" class="icon-btn" title="Refresh gallery from API" aria-label="Refresh gallery">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M23 4v6h-6"></path>
+            <path d="M1 20v-6h6"></path>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Controls: Search & Tags -->
+  <section class="controls-section" aria-label="Gallery filters">
+    <div class="controls-container">
+      <div class="controls-top-row">
+        <!-- Search bar -->
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input 
+            type="search" 
+            id="searchInput" 
+            placeholder="Search by title, description, or tag..." 
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <button id="clearSearchBtn" class="clear-btn hidden" aria-label="Clear search">&times;</button>
+        </div>
+
+        <!-- Media Type Filter -->
+        <div class="media-type-tabs" id="mediaTypeTabs" role="tablist" aria-label="Filter by media type">
+          <button type="button" class="type-tab active" data-type="all" role="tab" aria-selected="true">All</button>
+          <button type="button" class="type-tab" data-type="image" role="tab" aria-selected="false">Photos</button>
+          <button type="button" class="type-tab" data-type="gif" role="tab" aria-selected="false">GIFs</button>
+          <button type="button" class="type-tab" data-type="video" role="tab" aria-selected="false">Videos</button>
+        </div>
+      </div>
+
+      <!-- Tag filters container -->
+      <nav id="tagFilterBar" class="tag-filters" aria-label="Filter by tag">
+        <!-- Dynamically populated tag chips -->
+      </nav>
+    </div>
+  </section>
+
+  <!-- Main Content Area -->
+  <main class="gallery-main">
+    <!-- Active filter stats & reset -->
+    <div id="filterInfoBar" class="filter-info-bar hidden">
+      <span id="filterStatsText"></span>
+      <button id="resetFiltersBtn" class="text-btn">Reset filters</button>
+    </div>
+
+    <!-- Error Banner -->
+    <div id="errorBanner" class="error-banner hidden" role="alert">
+      <div class="error-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="12" y1="8" x2="12" y2="12"></line>
+          <line x1="12" y1="16" x2="12.01" y2="16"></line>
+        </svg>
+      </div>
+      <div class="error-content">
+        <h3 id="errorTitle">Unable to load gallery</h3>
+        <p id="errorMessage">Could not connect to the gallery API proxy. Please ensure the backend server is running and CORS is configured.</p>
+        <div class="error-actions">
+          <button id="retryBtn" class="btn btn-primary">Try Again</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Gallery Grid -->
+    <div id="galleryGrid" class="gallery-grid" aria-live="polite">
+      <!-- Skeleton placeholders will be injected during load -->
+    </div>
+
+    <!-- Empty State -->
+    <div id="emptyState" class="empty-state hidden">
+      <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+      </svg>
+      <h3>No photos match your filter</h3>
+      <p>Try searching for a different keyword or resetting your active tag.</p>
+      <button id="emptyResetBtn" class="btn btn-secondary">Clear Filters</button>
+    </div>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div id="lightboxModal" class="lightbox-modal hidden" role="dialog" aria-modal="true" aria-label="Photo Lightbox">
+    <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
+
+    <div class="lightbox-container">
+      <!-- Lightbox Header / Controls -->
+      <div class="lightbox-topbar">
+        <div class="lightbox-counter" id="lightboxCounter">1 / 1</div>
+        <div class="lightbox-top-actions">
+          <a id="lightboxOriginalLink" href="#" target="_blank" rel="noopener noreferrer" class="lightbox-btn" title="Open original high-res image">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
+            </svg>
+          </a>
+          <button id="lightboxCloseBtn" class="lightbox-btn" title="Close (Esc)" aria-label="Close lightbox">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Lightbox Main Stage -->
+      <div class="lightbox-stage">
+        <!-- Navigation Buttons -->
+        <button id="lightboxPrevBtn" class="nav-arrow nav-prev" title="Previous photo (Left Arrow)" aria-label="Previous photo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+        </button>
+
+        <div class="lightbox-image-wrapper">
+          <div id="lightboxSpinner" class="lightbox-spinner"></div>
+          <img id="lightboxImage" src="" alt="Full view" class="lightbox-image" referrerpolicy="no-referrer">
+          <video id="lightboxVideo" class="lightbox-video hidden" controls autoplay playsinline></video>
+          <iframe id="lightboxIframe" class="lightbox-iframe hidden" allow="autoplay; fullscreen" allowfullscreen title="Video player"></iframe>
+        </div>
+
+        <button id="lightboxNextBtn" class="nav-arrow nav-next" title="Next photo (Right Arrow)" aria-label="Next photo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="9 18 15 12 9 6"></polyline>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Lightbox Bottom Caption -->
+      <div class="lightbox-caption">
+        <h2 id="lightboxTitle" class="caption-title"></h2>
+        <p id="lightboxDescription" class="caption-desc"></p>
+        <div class="caption-meta">
+          <span id="lightboxDate" class="meta-item"></span>
+          <span id="lightboxDimensions" class="meta-item"></span>
+        </div>
+        <div id="lightboxTags" class="caption-tags"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <footer class="gallery-footer">
+    <p>Static gallery hosted on <strong>GitHub Pages</strong> &bull; Backed by <strong>Google Drive API</strong> & <strong>.NET 8 Minimal API</strong> on <strong>AWS Lightsail</strong></p>
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

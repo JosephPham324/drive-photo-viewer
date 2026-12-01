@@ -1,0 +1,695 @@
+/**
+ * ==============================================================================
+ * Drive Photo Viewer - Frontend Application
+ * Pure Vanilla JavaScript (ES6+), zero external dependencies
+ * ==============================================================================
+ */
+
+// ==============================================================================
+// 1. CONFIGURATION
+// Point this to your backend Lightsail Nginx domain (or localhost for dev)
+// ==============================================================================
+const API_BASE_URL = (window.API_BASE_URL || "http://localhost:5050").replace(/\/+$/, "");
+
+// ==============================================================================
+// 2. STATE MANAGEMENT
+// ==============================================================================
+const state = {
+  allPhotos: [],
+  filteredPhotos: [],
+  selectedTag: null, // null means "All"
+  selectedMediaType: "all", // "all" | "image" | "gif" | "video"
+  searchTerm: "",
+  currentLightboxIndex: -1,
+  isLoading: false,
+  tagCounts: new Map()
+};
+
+// ==============================================================================
+// 3. DOM ELEMENTS
+// ==============================================================================
+const elements = {
+  galleryGrid: document.getElementById("galleryGrid"),
+  tagFilterBar: document.getElementById("tagFilterBar"),
+  mediaTypeTabs: document.getElementById("mediaTypeTabs"),
+  searchInput: document.getElementById("searchInput"),
+  clearSearchBtn: document.getElementById("clearSearchBtn"),
+  photoCountBadge: document.getElementById("photoCountBadge"),
+  refreshBtn: document.getElementById("refreshBtn"),
+  filterInfoBar: document.getElementById("filterInfoBar"),
+  filterStatsText: document.getElementById("filterStatsText"),
+  resetFiltersBtn: document.getElementById("resetFiltersBtn"),
+  emptyState: document.getElementById("emptyState"),
+  emptyResetBtn: document.getElementById("emptyResetBtn"),
+  errorBanner: document.getElementById("errorBanner"),
+  errorTitle: document.getElementById("errorTitle"),
+  errorMessage: document.getElementById("errorMessage"),
+  retryBtn: document.getElementById("retryBtn"),
+
+  // Lightbox
+  lightboxModal: document.getElementById("lightboxModal"),
+  lightboxBackdrop: document.getElementById("lightboxBackdrop"),
+  lightboxImage: document.getElementById("lightboxImage"),
+  lightboxVideo: document.getElementById("lightboxVideo"),
+  lightboxIframe: document.getElementById("lightboxIframe"),
+  lightboxSpinner: document.getElementById("lightboxSpinner"),
+  lightboxCounter: document.getElementById("lightboxCounter"),
+  lightboxTitle: document.getElementById("lightboxTitle"),
+  lightboxDescription: document.getElementById("lightboxDescription"),
+  lightboxDate: document.getElementById("lightboxDate"),
+  lightboxDimensions: document.getElementById("lightboxDimensions"),
+  lightboxTags: document.getElementById("lightboxTags"),
+  lightboxOriginalLink: document.getElementById("lightboxOriginalLink"),
+  lightboxCloseBtn: document.getElementById("lightboxCloseBtn"),
+  lightboxPrevBtn: document.getElementById("lightboxPrevBtn"),
+  lightboxNextBtn: document.getElementById("lightboxNextBtn")
+};
+
+// ==============================================================================
+// 4. INITIALIZATION & EVENT LISTENERS
+// ==============================================================================
+document.addEventListener("DOMContentLoaded", () => {
+  initEventListeners();
+  loadGallery();
+});
+
+function initEventListeners() {
+  // Search input with real-time filtering
+  elements.searchInput.addEventListener("input", handleSearchInput);
+  elements.clearSearchBtn.addEventListener("click", clearSearch);
+
+  // Media Type filter tabs
+  elements.mediaTypeTabs.addEventListener("click", (e) => {
+    const tab = e.target.closest(".type-tab");
+    if (!tab) return;
+    state.selectedMediaType = tab.dataset.type || "all";
+    updateMediaTypeTabsActiveState();
+    applyFilters();
+  });
+
+  // Refresh & Reset buttons
+  elements.refreshBtn.addEventListener("click", () => loadGallery(true));
+  elements.retryBtn.addEventListener("click", () => loadGallery(true));
+  elements.resetFiltersBtn.addEventListener("click", resetAllFilters);
+  elements.emptyResetBtn.addEventListener("click", resetAllFilters);
+
+  // Lightbox Controls
+  elements.lightboxCloseBtn.addEventListener("click", closeLightbox);
+  elements.lightboxBackdrop.addEventListener("click", closeLightbox);
+  elements.lightboxPrevBtn.addEventListener("click", showPrevPhoto);
+  elements.lightboxNextBtn.addEventListener("click", showNextPhoto);
+
+  // Global Keyboard Navigation
+  document.addEventListener("keydown", handleKeyDown);
+
+  // Mobile Swipe Detection for Lightbox
+  initTouchSwipe();
+}
+
+// ==============================================================================
+// 5. DATA FETCHING & ERROR HANDLING
+// ==============================================================================
+async function loadGallery(isManualRefresh = false) {
+  if (state.isLoading) return;
+  state.isLoading = true;
+
+  if (isManualRefresh) {
+    elements.refreshBtn.classList.add("spinning");
+  }
+
+  showError(false);
+  renderSkeletons(12);
+  elements.emptyState.classList.add("hidden");
+  elements.photoCountBadge.textContent = "Loading...";
+
+  const endpoint = `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery`;
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: { "Accept": "application/json" }
+    });
+
+    if (!response.ok) {
+      let errorMsg = `Server responded with HTTP ${response.status} (${response.statusText})`;
+      try {
+        const errorJson = await response.json();
+        if (errorJson.message) errorMsg = errorJson.message;
+      } catch (_) {}
+      throw new Error(errorMsg);
+    }
+
+    const photos = await response.json();
+
+    if (!Array.isArray(photos)) {
+      throw new Error("Invalid response format: expected an array of photo objects.");
+    }
+
+    state.allPhotos = photos;
+    buildTagMap(photos);
+    renderTagChips();
+    applyFilters();
+
+    elements.photoCountBadge.textContent = `${photos.length} photo${photos.length === 1 ? "" : "s"}`;
+  } catch (error) {
+    console.error("[DriveGallery] Failed to fetch gallery images:", error);
+    showError(true, "Unable to load gallery", error.message || "Failed to connect to the backend API.");
+    elements.galleryGrid.innerHTML = "";
+    elements.photoCountBadge.textContent = "Offline";
+  } finally {
+    state.isLoading = false;
+    elements.refreshBtn.classList.remove("spinning");
+  }
+}
+
+function showError(visible, title = "", message = "") {
+  if (visible) {
+    elements.errorTitle.textContent = title;
+    elements.errorMessage.textContent = message;
+    elements.errorBanner.classList.remove("hidden");
+  } else {
+    elements.errorBanner.classList.add("hidden");
+  }
+}
+
+// ==============================================================================
+// 6. TAGS & SEARCH FILTERING
+// ==============================================================================
+function buildTagMap(photos) {
+  state.tagCounts.clear();
+
+  for (const photo of photos) {
+    if (Array.isArray(photo.tags)) {
+      for (const rawTag of photo.tags) {
+        const tag = rawTag.trim().toLowerCase();
+        if (tag) {
+          state.tagCounts.set(tag, (state.tagCounts.get(tag) || 0) + 1);
+        }
+      }
+    }
+  }
+}
+
+function renderTagChips() {
+  elements.tagFilterBar.innerHTML = "";
+
+  // "All" chip
+  const allChip = createTagChip("All", state.allPhotos.length, state.selectedTag === null, () => {
+    state.selectedTag = null;
+    updateTagChipsActiveState();
+    applyFilters();
+  });
+  elements.tagFilterBar.appendChild(allChip);
+
+  // Sort tags by frequency descending, then alphabetically
+  const sortedTags = Array.from(state.tagCounts.entries()).sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return a[0].localeCompare(b[0]);
+  });
+
+  for (const [tag, count] of sortedTags) {
+    const isSelected = state.selectedTag === tag;
+    const chip = createTagChip(`#${tag}`, count, isSelected, () => {
+      state.selectedTag = isSelected ? null : tag;
+      updateTagChipsActiveState();
+      applyFilters();
+    });
+    chip.dataset.tag = tag;
+    elements.tagFilterBar.appendChild(chip);
+  }
+}
+
+function createTagChip(label, count, isActive, onClick) {
+  const button = document.createElement("button");
+  button.className = `tag-chip ${isActive ? "active" : ""}`;
+  button.type = "button";
+
+  const labelSpan = document.createElement("span");
+  labelSpan.textContent = label;
+  button.appendChild(labelSpan);
+
+  const countSpan = document.createElement("span");
+  countSpan.className = "tag-count";
+  countSpan.textContent = count;
+  button.appendChild(countSpan);
+
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function updateTagChipsActiveState() {
+  const chips = elements.tagFilterBar.querySelectorAll(".tag-chip");
+  chips.forEach((chip) => {
+    const tag = chip.dataset.tag;
+    if (!tag && state.selectedTag === null) {
+      chip.classList.add("active");
+    } else if (tag && tag === state.selectedTag) {
+      chip.classList.add("active");
+    } else {
+      chip.classList.remove("active");
+    }
+  });
+}
+
+function handleSearchInput(e) {
+  state.searchTerm = e.target.value.trim().toLowerCase();
+  elements.clearSearchBtn.classList.toggle("hidden", state.searchTerm.length === 0);
+  applyFilters();
+}
+
+function clearSearch() {
+  elements.searchInput.value = "";
+  state.searchTerm = "";
+  elements.clearSearchBtn.classList.add("hidden");
+  applyFilters();
+}
+
+function updateMediaTypeTabsActiveState() {
+  const tabs = elements.mediaTypeTabs.querySelectorAll(".type-tab");
+  tabs.forEach((tab) => {
+    const isActive = tab.dataset.type === state.selectedMediaType;
+    tab.classList.toggle("active", isActive);
+    tab.setAttribute("aria-selected", String(isActive));
+  });
+}
+
+function resetAllFilters() {
+  clearSearch();
+  state.selectedTag = null;
+  state.selectedMediaType = "all";
+  updateTagChipsActiveState();
+  updateMediaTypeTabsActiveState();
+  applyFilters();
+}
+
+function applyFilters() {
+  const query = state.searchTerm;
+  const tag = state.selectedTag;
+  const mediaType = state.selectedMediaType;
+
+  state.filteredPhotos = state.allPhotos.filter((photo) => {
+    // 1. Media type matching
+    if (mediaType !== "all") {
+      const itemType = (photo.mediaType || "image").toLowerCase();
+      if (itemType !== mediaType) return false;
+    }
+
+    // 2. Tag matching
+    if (tag) {
+      const hasTag = Array.isArray(photo.tags) && 
+        photo.tags.some(t => t.toLowerCase() === tag);
+      if (!hasTag) return false;
+    }
+
+    // 3. Search query matching (matches title, description, or tags)
+    if (query) {
+      const matchName = photo.name && photo.name.toLowerCase().includes(query);
+      const matchDesc = photo.description && photo.description.toLowerCase().includes(query);
+      const matchTag = Array.isArray(photo.tags) && 
+        photo.tags.some(t => t.toLowerCase().includes(query));
+
+      if (!matchName && !matchDesc && !matchTag) return false;
+    }
+
+    return true;
+  });
+
+  updateFilterInfoBar();
+  renderGalleryGrid();
+}
+
+function updateFilterInfoBar() {
+  const hasActiveFilter = state.selectedTag !== null || state.searchTerm.length > 0 || state.selectedMediaType !== "all";
+  if (!hasActiveFilter) {
+    elements.filterInfoBar.classList.add("hidden");
+    return;
+  }
+
+  elements.filterInfoBar.classList.remove("hidden");
+  let filterDesc = `Showing ${state.filteredPhotos.length} of ${state.allPhotos.length} items`;
+  if (state.selectedMediaType !== "all") {
+    filterDesc += ` (${state.selectedMediaType}s)`;
+  }
+  if (state.selectedTag) {
+    filterDesc += ` tagged #${state.selectedTag}`;
+  }
+  if (state.searchTerm) {
+    filterDesc += ` matching "${state.searchTerm}"`;
+  }
+  elements.filterStatsText.textContent = filterDesc;
+}
+
+// ==============================================================================
+// 7. GALLERY RENDERING & SKELETONS
+// ==============================================================================
+function renderSkeletons(count = 12) {
+  elements.galleryGrid.innerHTML = "";
+  for (let i = 0; i < count; i++) {
+    const skeleton = document.createElement("div");
+    skeleton.className = "skeleton-card";
+    elements.galleryGrid.appendChild(skeleton);
+  }
+}
+
+function renderGalleryGrid() {
+  elements.galleryGrid.innerHTML = "";
+
+  if (state.filteredPhotos.length === 0) {
+    elements.emptyState.classList.remove("hidden");
+    return;
+  }
+
+  elements.emptyState.classList.add("hidden");
+
+  state.filteredPhotos.forEach((photo, index) => {
+    const card = document.createElement("div");
+    card.className = "photo-card";
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", `View photo: ${photo.name}`);
+
+    // Thumbnail Image with lazy loading and no-referrer for Google Drive CDN
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    img.alt = photo.name || "Gallery photo";
+
+    img.addEventListener("load", () => {
+      img.classList.add("loaded");
+    });
+
+    // Fallback if thumbnail fails to load
+    img.addEventListener("error", () => {
+      img.alt = "Failed to load image";
+    });
+
+    img.src = photo.thumbnailUrl;
+
+    // Overlay with details
+    const overlay = document.createElement("div");
+    overlay.className = "card-overlay";
+
+    const title = document.createElement("div");
+    title.className = "card-title";
+    title.textContent = photo.name || "Untitled";
+    overlay.appendChild(title);
+
+    const meta = document.createElement("div");
+    meta.className = "card-meta";
+    const dateFormatted = photo.createdTime ? formatDate(photo.createdTime) : "";
+    meta.textContent = dateFormatted;
+    if (photo.width && photo.height) {
+      meta.textContent += ` • ${photo.width}×${photo.height}`;
+    }
+    overlay.appendChild(meta);
+
+    if (Array.isArray(photo.tags) && photo.tags.length > 0) {
+      const tagsContainer = document.createElement("div");
+      tagsContainer.className = "card-tags";
+      photo.tags.slice(0, 3).forEach((t) => {
+        const tagSpan = document.createElement("span");
+        tagSpan.className = "card-tag";
+        tagSpan.textContent = `#${t}`;
+        tagsContainer.appendChild(tagSpan);
+      });
+      if (photo.tags.length > 3) {
+        const moreSpan = document.createElement("span");
+        moreSpan.className = "card-tag";
+        moreSpan.textContent = `+${photo.tags.length - 3}`;
+        tagsContainer.appendChild(moreSpan);
+      }
+      overlay.appendChild(tagsContainer);
+    }
+
+    card.appendChild(img);
+
+    // Media type badge for GIFs & Videos
+    const itemType = (photo.mediaType || "image").toLowerCase();
+    if (itemType === "gif") {
+      const badge = document.createElement("span");
+      badge.className = "media-badge badge-gif";
+      badge.textContent = "GIF";
+      card.appendChild(badge);
+    } else if (itemType === "video") {
+      const badge = document.createElement("span");
+      badge.className = "media-badge badge-video";
+      const durText = photo.durationMillis ? ` ${formatDuration(photo.durationMillis)}` : " VIDEO";
+      badge.innerHTML = `<svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>${durText}</span>`;
+      card.appendChild(badge);
+    }
+
+    card.appendChild(overlay);
+
+    // Open lightbox on click or Enter/Space keypress
+    card.addEventListener("click", () => openLightbox(index));
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openLightbox(index);
+      }
+    });
+
+    elements.galleryGrid.appendChild(card);
+  });
+}
+
+// ==============================================================================
+// 8. LIGHTBOX MODAL
+// ==============================================================================
+function openLightbox(index) {
+  if (index < 0 || index >= state.filteredPhotos.length) return;
+  state.currentLightboxIndex = index;
+
+  elements.lightboxModal.classList.remove("hidden");
+  document.body.style.overflow = "hidden"; // Prevent background scroll
+
+  updateLightboxContent();
+  preloadAdjacentImages(index);
+}
+
+function resetLightboxMedia() {
+  elements.lightboxImage.src = "";
+  elements.lightboxImage.classList.remove("loaded");
+  elements.lightboxImage.classList.add("hidden");
+
+  elements.lightboxVideo.pause();
+  elements.lightboxVideo.removeAttribute("src");
+  elements.lightboxVideo.load();
+  elements.lightboxVideo.classList.add("hidden");
+
+  elements.lightboxIframe.src = "";
+  elements.lightboxIframe.classList.add("hidden");
+}
+
+function closeLightbox() {
+  elements.lightboxModal.classList.add("hidden");
+  document.body.style.overflow = "";
+  state.currentLightboxIndex = -1;
+  resetLightboxMedia();
+}
+
+function updateLightboxContent() {
+  const photo = state.filteredPhotos[state.currentLightboxIndex];
+  if (!photo) return;
+
+  // Counter
+  elements.lightboxCounter.textContent = `${state.currentLightboxIndex + 1} / ${state.filteredPhotos.length}`;
+
+  // Reset active media elements
+  resetLightboxMedia();
+
+  const itemType = (photo.mediaType || "image").toLowerCase();
+  const resolvedFullUrl = (photo.fullUrl && photo.fullUrl.startsWith("/"))
+    ? `${API_BASE_URL.replace(/\/+$/, "")}${photo.fullUrl}`
+    : photo.fullUrl;
+
+  if (itemType === "video") {
+    const isDrivePreview = resolvedFullUrl && resolvedFullUrl.includes("drive.google.com/file/") && resolvedFullUrl.includes("/preview");
+    if (isDrivePreview) {
+      elements.lightboxSpinner.classList.remove("hidden");
+      elements.lightboxIframe.classList.remove("hidden");
+      elements.lightboxIframe.onload = () => {
+        elements.lightboxSpinner.classList.add("hidden");
+      };
+      elements.lightboxIframe.src = resolvedFullUrl;
+    } else {
+      elements.lightboxSpinner.classList.remove("hidden");
+      elements.lightboxVideo.classList.remove("hidden");
+      elements.lightboxVideo.oncanplay = () => {
+        elements.lightboxSpinner.classList.add("hidden");
+      };
+      elements.lightboxVideo.onerror = () => {
+        elements.lightboxSpinner.classList.add("hidden");
+      };
+      elements.lightboxVideo.src = resolvedFullUrl;
+    }
+  } else {
+    // Image or GIF
+    elements.lightboxSpinner.classList.remove("hidden");
+    elements.lightboxImage.classList.remove("hidden");
+
+    const fullImg = new Image();
+    fullImg.referrerPolicy = "no-referrer";
+    fullImg.onload = () => {
+      // Ensure lightbox is still viewing this item before swapping
+      if (state.currentLightboxIndex !== -1 && 
+          state.filteredPhotos[state.currentLightboxIndex]?.id === photo.id) {
+        elements.lightboxImage.src = resolvedFullUrl;
+        elements.lightboxImage.classList.add("loaded");
+        elements.lightboxSpinner.classList.add("hidden");
+      }
+    };
+    fullImg.onerror = () => {
+      elements.lightboxSpinner.classList.add("hidden");
+    };
+    fullImg.src = resolvedFullUrl;
+  }
+
+  // Caption metadata
+  elements.lightboxTitle.textContent = photo.name || "Untitled";
+  elements.lightboxDescription.textContent = photo.description || "";
+  elements.lightboxDescription.classList.toggle("hidden", !photo.description);
+
+  elements.lightboxDate.textContent = photo.createdTime ? formatDate(photo.createdTime) : "";
+  const dimsParts = [];
+  if (photo.width && photo.height) {
+    dimsParts.push(`${photo.width} × ${photo.height} px`);
+  }
+  if (itemType === "video" && photo.durationMillis) {
+    dimsParts.push(formatDuration(photo.durationMillis));
+  } else if (itemType === "gif") {
+    dimsParts.push("GIF");
+  }
+  elements.lightboxDimensions.textContent = dimsParts.join(" • ");
+
+  // Original Link
+  elements.lightboxOriginalLink.href = resolvedFullUrl;
+
+  // Clickable Tags inside lightbox
+  elements.lightboxTags.innerHTML = "";
+  if (Array.isArray(photo.tags) && photo.tags.length > 0) {
+    photo.tags.forEach((tag) => {
+      const tagChip = document.createElement("button");
+      tagChip.className = "caption-tag-chip";
+      tagChip.type = "button";
+      tagChip.textContent = `#${tag}`;
+      tagChip.addEventListener("click", () => {
+        closeLightbox();
+        state.selectedTag = tag;
+        updateTagChipsActiveState();
+        applyFilters();
+      });
+      elements.lightboxTags.appendChild(tagChip);
+    });
+  }
+}
+
+function showPrevPhoto() {
+  if (state.filteredPhotos.length === 0) return;
+  state.currentLightboxIndex = 
+    (state.currentLightboxIndex - 1 + state.filteredPhotos.length) % state.filteredPhotos.length;
+  updateLightboxContent();
+  preloadAdjacentImages(state.currentLightboxIndex);
+}
+
+function showNextPhoto() {
+  if (state.filteredPhotos.length === 0) return;
+  state.currentLightboxIndex = 
+    (state.currentLightboxIndex + 1) % state.filteredPhotos.length;
+  updateLightboxContent();
+  preloadAdjacentImages(state.currentLightboxIndex);
+}
+
+function preloadAdjacentImages(currentIndex) {
+  const len = state.filteredPhotos.length;
+  if (len <= 1) return;
+
+  const nextIdx = (currentIndex + 1) % len;
+  const prevIdx = (currentIndex - 1 + len) % len;
+
+  const nextPhoto = state.filteredPhotos[nextIdx];
+  const prevPhoto = state.filteredPhotos[prevIdx];
+
+  if (nextPhoto && nextPhoto.mediaType !== "video") {
+    const img = new Image();
+    img.referrerPolicy = "no-referrer";
+    img.src = nextPhoto.fullUrl;
+  }
+  if (prevPhoto && prevPhoto.mediaType !== "video") {
+    const img = new Image();
+    img.referrerPolicy = "no-referrer";
+    img.src = prevPhoto.fullUrl;
+  }
+}
+
+function handleKeyDown(e) {
+  if (state.currentLightboxIndex === -1) return;
+
+  switch (e.key) {
+    case "Escape":
+      closeLightbox();
+      break;
+    case "ArrowLeft":
+      showPrevPhoto();
+      break;
+    case "ArrowRight":
+      showNextPhoto();
+      break;
+  }
+}
+
+// Mobile Touch Swipe Handling
+function initTouchSwipe() {
+  let touchStartX = 0;
+  let touchEndX = 0;
+
+  elements.lightboxModal.addEventListener("touchstart", (e) => {
+    touchStartX = e.changedTouches[0].screenX;
+  }, { passive: true });
+
+  elements.lightboxModal.addEventListener("touchend", (e) => {
+    touchEndX = e.changedTouches[0].screenX;
+    handleSwipeGesture();
+  }, { passive: true });
+
+  function handleSwipeGesture() {
+    const threshold = 50; // min distance in px
+    const diff = touchEndX - touchStartX;
+    if (Math.abs(diff) < threshold) return;
+
+    if (diff > 0) {
+      showPrevPhoto(); // Swiped right -> go to previous
+    } else {
+      showNextPhoto(); // Swiped left -> go to next
+    }
+  }
+}
+
+// ==============================================================================
+// 9. UTILITIES
+// ==============================================================================
+function formatDate(isoDateString) {
+  try {
+    const date = new Date(isoDateString);
+    return date.toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric"
+    });
+  } catch (_) {
+    return isoDateString;
+  }
+}
+
+function formatDuration(millis) {
+  const totalSeconds = Math.max(0, Math.round(millis / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  const pad = (n) => String(n).padStart(2, "0");
+  if (hours > 0) {
+    return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  return `${minutes}:${pad(seconds)}`;
+}

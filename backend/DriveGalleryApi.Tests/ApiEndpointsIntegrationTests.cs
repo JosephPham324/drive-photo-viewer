@@ -1,0 +1,166 @@
+using System.Net;
+using System.Text.Json;
+using DriveGalleryApi.Models;
+using DriveGalleryApi.Services;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace DriveGalleryApi.Tests;
+
+public class ApiEndpointsIntegrationTests : IClassFixture<WebApplicationFactory<Program>>
+{
+    private readonly WebApplicationFactory<Program> _factory;
+
+    public ApiEndpointsIntegrationTests(WebApplicationFactory<Program> factory)
+    {
+        _factory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("GoogleDrive:ApiKey", "super-secret-google-api-key");
+            builder.UseSetting("GoogleDrive:FolderId", "folder-xyz-123");
+            builder.UseSetting("GoogleDrive:AdminSecret", "valid-admin-secret-test-token");
+            builder.UseSetting("Cors:AllowedOrigins:0", "https://myuser.github.io");
+            builder.UseSetting("Cors:AllowedOrigins:1", "http://localhost:5500");
+        });
+    }
+
+    [Fact]
+    public async Task HealthEndpoint_Returns200OkWithStatus()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.GetAsync("/health");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var content = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Healthy", content);
+    }
+
+    [Fact]
+    public async Task InvalidateEndpoint_MissingSecretHeader_Returns401Unauthorized()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.PostAsync("/api/drive-gallery/invalidate", null);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        var content = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Missing X-Admin-Secret header", content);
+    }
+
+    [Fact]
+    public async Task InvalidateEndpoint_WrongSecretHeader_Returns401Unauthorized()
+    {
+        var client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/drive-gallery/invalidate");
+        request.Headers.Add("X-Admin-Secret", "wrong-token-xyz");
+
+        var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InvalidateEndpoint_ValidSecretHeader_Returns200Ok()
+    {
+        var client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/drive-gallery/invalidate");
+        request.Headers.Add("X-Admin-Secret", "valid-admin-secret-test-token");
+
+        var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var content = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Drive gallery cache invalidated successfully", content);
+    }
+
+    [Fact]
+    public async Task DriveGalleryEndpoint_WhenDriveServiceSucceeds_Returns200WithCorsHeader()
+    {
+        var mockService = new MockSuccessDriveService();
+        var customFactory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.AddScoped<IGoogleDriveService>(_ => mockService);
+            });
+        });
+
+        var client = customFactory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/drive-gallery");
+        request.Headers.Add("Origin", "https://myuser.github.io");
+
+        var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        // Verify CORS header
+        Assert.True(response.Headers.Contains("Access-Control-Allow-Origin"));
+        Assert.Equal("https://myuser.github.io", response.Headers.GetValues("Access-Control-Allow-Origin").First());
+
+        var json = await response.Content.ReadAsStringAsync();
+        var dtos = JsonSerializer.Deserialize<List<DriveFileDto>>(json);
+        Assert.NotNull(dtos);
+        Assert.Single(dtos);
+        Assert.Equal("photo-1", dtos[0].Id);
+        Assert.Equal("https://lh3.googleusercontent.com/d/photo-1=s600", dtos[0].ThumbnailUrl);
+        Assert.Equal("https://lh3.googleusercontent.com/d/photo-1=s1600", dtos[0].FullUrl);
+    }
+
+    [Fact]
+    public async Task DriveGalleryEndpoint_WhenUpstreamFails_Returns502WithoutLeakingSecrets()
+    {
+        var mockService = new MockFailingDriveService();
+        var customFactory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureServices(services =>
+            {
+                services.AddScoped<IGoogleDriveService>(_ => mockService);
+            });
+        });
+
+        var client = customFactory.CreateClient();
+        var response = await client.GetAsync("/api/drive-gallery");
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Bad Gateway", body);
+        Assert.DoesNotContain("super-secret-google-api-key", body);
+    }
+
+    private class MockSuccessDriveService : IGoogleDriveService
+    {
+        public Task<IReadOnlyList<DriveFileDto>> GetGalleryImagesAsync(CancellationToken cancellationToken = default)
+        {
+            IReadOnlyList<DriveFileDto> list = new List<DriveFileDto>
+            {
+                new(
+                    Id: "photo-1",
+                    Name: "mountains.jpg",
+                    Description: "Mountain sunrise #nature",
+                    Tags: new[] { "nature" },
+                    CreatedTime: DateTimeOffset.UtcNow,
+                    Width: 1920,
+                    Height: 1080,
+                    ThumbnailUrl: "https://lh3.googleusercontent.com/d/photo-1=s600",
+                    FullUrl: "https://lh3.googleusercontent.com/d/photo-1=s1600"
+                )
+            };
+            return Task.FromResult(list);
+        }
+
+        public Task StreamVideoAsync(string fileId, Microsoft.AspNetCore.Http.HttpContext httpContext, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public void InvalidateCache() { }
+    }
+
+    private class MockFailingDriveService : IGoogleDriveService
+    {
+        public Task<IReadOnlyList<DriveFileDto>> GetGalleryImagesAsync(CancellationToken cancellationToken = default)
+        {
+            throw new GoogleDriveApiException("Google Drive returned 403 Forbidden");
+        }
+
+        public Task StreamVideoAsync(string fileId, Microsoft.AspNetCore.Http.HttpContext httpContext, CancellationToken cancellationToken = default)
+            => throw new GoogleDriveApiException("Google Drive returned 403 Forbidden");
+
+        public void InvalidateCache() { }
+    }
+}

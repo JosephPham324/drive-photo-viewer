@@ -1,0 +1,19 @@
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*",
+  "GoogleDrive": {
+    "ApiKey": "YOUR_PRODUCTION_GOOGLE_DRIVE_API_KEY",
+    "FolderId": "YOUR_PRODUCTION_GOOGLE_DRIVE_FOLDER_ID",
+    "AdminSecret": "GENERATE_A_LONG_RANDOM_SECRET_KEY_HERE"
+  },
+  "Cors": {
+    "AllowedOrigins": [
+      "https://<username>.github.io"
+    ]
+  }
+}

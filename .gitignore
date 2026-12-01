@@ -1,0 +1,17 @@
+# .NET build artifacts
+**/bin/
+**/obj/
+*.user
+*.suo
+
+# Local configuration files containing real secrets
+appsettings.Production.json
+appsettings.Local.json
+
+# IDE & OS files
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env

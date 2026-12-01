@@ -1,0 +1,164 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Allow only one deployment at a time
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  test:
+    name: Build & Test (.NET 8)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore backend/DriveGalleryApi.Tests/DriveGalleryApi.Tests.csproj
+
+      - name: Build solution
+        run: dotnet build backend/DriveGalleryApi.Tests/DriveGalleryApi.Tests.csproj --no-restore -c Release
+
+      - name: Run tests
+        run: dotnet test backend/DriveGalleryApi.Tests/DriveGalleryApi.Tests.csproj --no-build -c Release --verbosity normal
+
+  deploy-backend:
+    name: Deploy Backend (AWS Lightsail)
+    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish self-contained Linux binary
+        run: |
+          dotnet publish backend/DriveGalleryApi/DriveGalleryApi.csproj \
+            -c Release \
+            -r linux-x64 \
+            --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:EnableCompressionInSingleFile=true \
+            -o ./publish
+
+      - name: Deploy to Lightsail over SSH
+        env:
+          SSH_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          SSH_USER: ${{ secrets.LIGHTSAIL_USER }}
+          SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          SSH_PORT: ${{ secrets.LIGHTSAIL_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ] || [ -z "$SSH_KEY" ]; then
+            echo "::error::Missing LIGHTSAIL_HOST, LIGHTSAIL_USER, or LIGHTSAIL_SSH_KEY repository secrets."
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/lightsail_key
+          chmod 600 ~/.ssh/lightsail_key
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+
+          SSH_OPTS="-i ~/.ssh/lightsail_key -p $SSH_PORT -o StrictHostKeyChecking=yes"
+
+          # Upload published binary and systemd service file to staging directory
+          ssh $SSH_OPTS "$SSH_USER@$SSH_HOST" "rm -rf /tmp/drive-gallery-publish && mkdir -p /tmp/drive-gallery-publish"
+          rsync -avz -e "ssh $SSH_OPTS" ./publish/ "$SSH_USER@$SSH_HOST:/tmp/drive-gallery-publish/"
+          scp -i ~/.ssh/lightsail_key -P "$SSH_PORT" deployment/drive-gallery.service "$SSH_USER@$SSH_HOST:/tmp/drive-gallery.service"
+
+          # Swap files atomically on Lightsail, restart service, and verify /health
+          ssh $SSH_OPTS "$SSH_USER@$SSH_HOST" 'bash -s' <<'EOF'
+            set -euo pipefail
+            INSTALL_DIR="/var/www/drive-gallery"
+            SERVICE_NAME="drive-gallery"
+
+            sudo mkdir -p "$INSTALL_DIR"
+            if [ -f "$INSTALL_DIR/appsettings.Production.json" ]; then
+              cp "$INSTALL_DIR/appsettings.Production.json" /tmp/drive-gallery-publish/appsettings.Production.json
+            fi
+
+            if sudo systemctl is-active --quiet "$SERVICE_NAME"; then
+              sudo systemctl stop "$SERVICE_NAME"
+            fi
+
+            sudo rsync -av --delete --exclude='appsettings.Production.json' /tmp/drive-gallery-publish/ "$INSTALL_DIR/"
+            if [ -f /tmp/drive-gallery-publish/appsettings.Production.json ]; then
+              sudo cp /tmp/drive-gallery-publish/appsettings.Production.json "$INSTALL_DIR/appsettings.Production.json"
+            fi
+
+            sudo chown -R www-data:www-data "$INSTALL_DIR"
+            sudo chmod 755 "$INSTALL_DIR"
+            sudo chmod +x "$INSTALL_DIR/DriveGalleryApi"
+
+            sudo cp /tmp/drive-gallery.service "/etc/systemd/system/${SERVICE_NAME}.service"
+            sudo systemctl daemon-reload
+            sudo systemctl enable "$SERVICE_NAME"
+            sudo systemctl start "$SERVICE_NAME"
+
+            rm -rf /tmp/drive-gallery-publish /tmp/drive-gallery.service
+
+            sleep 3
+            sudo systemctl is-active --quiet "$SERVICE_NAME"
+            curl -sSf http://127.0.0.1:5050/health
+          EOF
+
+  deploy-frontend:
+    name: Deploy Frontend (GitHub Pages)
+    needs: [test, deploy-backend]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Stage frontend and inject API_BASE_URL
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$API_BASE_URL" ]; then
+            echo "::error::Repository variable API_BASE_URL is not set (e.g., https://api.yourdomain.com)."
+            exit 1
+          fi
+          mkdir -p _site
+          cp -r frontend/* _site/
+          cat > _site/config.js <<EOF
+          window.API_BASE_URL = "${API_BASE_URL}";
+          EOF
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
