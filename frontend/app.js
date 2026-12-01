@@ -19,7 +19,7 @@ const SUBMIT_FORM_URL = (window.SUBMIT_FORM_URL || "").trim();
 const state = {
   allPhotos: [],
   filteredPhotos: [],
-  selectedTag: null, // null means "All"
+  selectedTags: new Set(), // empty Set means "All"
   selectedMediaType: "all", // "all" | "image" | "gif" | "video"
   searchTerm: "",
   currentLightboxIndex: -1,
@@ -38,6 +38,7 @@ const elements = {
   clearSearchBtn: document.getElementById("clearSearchBtn"),
   photoCountBadge: document.getElementById("photoCountBadge"),
   refreshBtn: document.getElementById("refreshBtn"),
+  loadingOverlay: document.getElementById("loadingOverlay"),
   filterInfoBar: document.getElementById("filterInfoBar"),
   filterStatsText: document.getElementById("filterStatsText"),
   resetFiltersBtn: document.getElementById("resetFiltersBtn"),
@@ -77,7 +78,14 @@ document.addEventListener("DOMContentLoaded", () => {
     submitBtn.classList.remove("hidden");
   }
   initEventListeners();
-  loadGallery();
+  loadGallery(false);
+
+  // Periodic background refresh every 5 minutes (uses backend cache)
+  setInterval(() => {
+    if (document.visibilityState === "visible" && !state.isLoading) {
+      loadGallery(false);
+    }
+  }, 5 * 60 * 1000);
 });
 
 function initEventListeners() {
@@ -120,6 +128,10 @@ async function loadGallery(isManualRefresh = false) {
   if (state.isLoading) return;
   state.isLoading = true;
 
+  elements.refreshBtn.disabled = true;
+  if (elements.loadingOverlay) {
+    elements.loadingOverlay.classList.remove("hidden");
+  }
   if (isManualRefresh) {
     elements.refreshBtn.classList.add("spinning");
   }
@@ -129,11 +141,13 @@ async function loadGallery(isManualRefresh = false) {
   elements.emptyState.classList.add("hidden");
   elements.photoCountBadge.textContent = "Loading...";
 
-  const endpoint = `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery`;
+  const baseEndpoint = `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery`;
+  const endpoint = isManualRefresh ? `${baseEndpoint}?refresh=true` : baseEndpoint;
 
   try {
     const response = await fetch(endpoint, {
       method: "GET",
+      cache: isManualRefresh ? "no-store" : "default",
       headers: { "Accept": "application/json" }
     });
 
@@ -165,7 +179,11 @@ async function loadGallery(isManualRefresh = false) {
     elements.photoCountBadge.textContent = "Offline";
   } finally {
     state.isLoading = false;
+    elements.refreshBtn.disabled = false;
     elements.refreshBtn.classList.remove("spinning");
+    if (elements.loadingOverlay) {
+      elements.loadingOverlay.classList.add("hidden");
+    }
   }
 }
 
@@ -201,8 +219,8 @@ function renderTagChips() {
   elements.tagFilterBar.innerHTML = "";
 
   // "All" chip
-  const allChip = createTagChip("All", state.allPhotos.length, state.selectedTag === null, () => {
-    state.selectedTag = null;
+  const allChip = createTagChip("All", state.allPhotos.length, state.selectedTags.size === 0, () => {
+    state.selectedTags.clear();
     updateTagChipsActiveState();
     applyFilters();
   });
@@ -215,9 +233,13 @@ function renderTagChips() {
   });
 
   for (const [tag, count] of sortedTags) {
-    const isSelected = state.selectedTag === tag;
+    const isSelected = state.selectedTags.has(tag);
     const chip = createTagChip(`#${tag}`, count, isSelected, () => {
-      state.selectedTag = isSelected ? null : tag;
+      if (state.selectedTags.has(tag)) {
+        state.selectedTags.delete(tag);
+      } else {
+        state.selectedTags.add(tag);
+      }
       updateTagChipsActiveState();
       applyFilters();
     });
@@ -248,9 +270,9 @@ function updateTagChipsActiveState() {
   const chips = elements.tagFilterBar.querySelectorAll(".tag-chip");
   chips.forEach((chip) => {
     const tag = chip.dataset.tag;
-    if (!tag && state.selectedTag === null) {
+    if (!tag && state.selectedTags.size === 0) {
       chip.classList.add("active");
-    } else if (tag && tag === state.selectedTag) {
+    } else if (tag && state.selectedTags.has(tag)) {
       chip.classList.add("active");
     } else {
       chip.classList.remove("active");
@@ -282,7 +304,7 @@ function updateMediaTypeTabsActiveState() {
 
 function resetAllFilters() {
   clearSearch();
-  state.selectedTag = null;
+  state.selectedTags.clear();
   state.selectedMediaType = "all";
   updateTagChipsActiveState();
   updateMediaTypeTabsActiveState();
@@ -291,7 +313,7 @@ function resetAllFilters() {
 
 function applyFilters() {
   const query = state.searchTerm;
-  const tag = state.selectedTag;
+  const selectedTags = state.selectedTags;
   const mediaType = state.selectedMediaType;
 
   state.filteredPhotos = state.allPhotos.filter((photo) => {
@@ -301,11 +323,14 @@ function applyFilters() {
       if (itemType !== mediaType) return false;
     }
 
-    // 2. Tag matching
-    if (tag) {
-      const hasTag = Array.isArray(photo.tags) && 
-        photo.tags.some(t => t.toLowerCase() === tag);
-      if (!hasTag) return false;
+    // 2. Multi-tag matching (AND combination: photo must have all selected tags)
+    if (selectedTags.size > 0) {
+      const photoTags = Array.isArray(photo.tags)
+        ? photo.tags.map(t => t.toLowerCase())
+        : [];
+      for (const tag of selectedTags) {
+        if (!photoTags.includes(tag)) return false;
+      }
     }
 
     // 3. Search query matching (matches title, description, or tags)
@@ -326,7 +351,7 @@ function applyFilters() {
 }
 
 function updateFilterInfoBar() {
-  const hasActiveFilter = state.selectedTag !== null || state.searchTerm.length > 0 || state.selectedMediaType !== "all";
+  const hasActiveFilter = state.selectedTags.size > 0 || state.searchTerm.length > 0 || state.selectedMediaType !== "all";
   if (!hasActiveFilter) {
     elements.filterInfoBar.classList.add("hidden");
     return;
@@ -337,8 +362,9 @@ function updateFilterInfoBar() {
   if (state.selectedMediaType !== "all") {
     filterDesc += ` (${state.selectedMediaType}s)`;
   }
-  if (state.selectedTag) {
-    filterDesc += ` tagged #${state.selectedTag}`;
+  if (state.selectedTags.size > 0) {
+    const tagList = Array.from(state.selectedTags).map(t => `#${t}`).join(", ");
+    filterDesc += ` tagged ${tagList}`;
   }
   if (state.searchTerm) {
     filterDesc += ` matching "${state.searchTerm}"`;
@@ -582,7 +608,7 @@ function updateLightboxContent() {
       tagChip.textContent = `#${tag}`;
       tagChip.addEventListener("click", () => {
         closeLightbox();
-        state.selectedTag = tag;
+        state.selectedTags.add(tag.toLowerCase());
         updateTagChipsActiveState();
         applyFilters();
       });

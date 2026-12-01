@@ -67,14 +67,20 @@ app.MapGet("/health", () => Results.Ok(new
 }))
 .WithName("HealthCheck");
 
-// Gallery images endpoint (cached 5m, returns 502 on upstream Google failure)
+// Gallery images endpoint (cached 5m by default; ?refresh=true bypasses cache)
 app.MapGet("/api/drive-gallery", async (
     IGoogleDriveService driveService,
     ILogger<Program> logger,
-    CancellationToken ct) =>
+    CancellationToken ct,
+    bool refresh = false) =>
 {
     try
     {
+        if (refresh)
+        {
+            driveService.InvalidateCache();
+        }
+
         var images = await driveService.GetGalleryImagesAsync(ct);
         return Results.Ok(images);
     }
