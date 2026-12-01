@@ -9,7 +9,8 @@
 // 1. CONFIGURATION
 // Point this to your backend Lightsail Nginx domain (or localhost for dev)
 // ==============================================================================
-const API_BASE_URL = (window.API_BASE_URL || "http://localhost:5050").replace(/\/+$/, "");
+const rawApiBaseUrl = (window.API_BASE_URL || "http://localhost:5050").trim().replace(/\/+$/, "");
+const API_BASE_URL = /^https?:\/\//i.test(rawApiBaseUrl) ? rawApiBaseUrl : `https://${rawApiBaseUrl}`;
 
 // ==============================================================================
 // 2. STATE MANAGEMENT
