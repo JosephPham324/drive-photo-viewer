@@ -11,6 +11,7 @@
 // ==============================================================================
 const rawApiBaseUrl = (window.API_BASE_URL || "http://localhost:5050").trim().replace(/\/+$/, "");
 const API_BASE_URL = /^https?:\/\//i.test(rawApiBaseUrl) ? rawApiBaseUrl : `https://${rawApiBaseUrl}`;
+const SUBMIT_FORM_URL = (window.SUBMIT_FORM_URL || "").trim();
 
 // ==============================================================================
 // 2. STATE MANAGEMENT
@@ -70,6 +71,11 @@ const elements = {
 // 4. INITIALIZATION & EVENT LISTENERS
 // ==============================================================================
 document.addEventListener("DOMContentLoaded", () => {
+  const submitBtn = document.getElementById("submitBtn");
+  if (submitBtn && SUBMIT_FORM_URL) {
+    submitBtn.href = SUBMIT_FORM_URL;
+    submitBtn.classList.remove("hidden");
+  }
   initEventListeners();
   loadGallery();
 });

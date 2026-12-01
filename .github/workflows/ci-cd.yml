@@ -136,6 +136,7 @@ jobs:
       - name: Stage frontend and inject API_BASE_URL
         env:
           API_BASE_URL: ${{ vars.API_BASE_URL }}
+          SUBMIT_FORM_URL: ${{ vars.SUBMIT_FORM_URL }}
         run: |
           set -euo pipefail
           if [ -z "$API_BASE_URL" ]; then
@@ -146,6 +147,7 @@ jobs:
           cp -r frontend/* _site/
           cat > _site/config.js <<EOF
           window.API_BASE_URL = "${API_BASE_URL}";
+          window.SUBMIT_FORM_URL = "${SUBMIT_FORM_URL}";
           EOF
 
       - name: Upload Pages artifact
