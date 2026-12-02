@@ -13,6 +13,8 @@ const rawApiBaseUrl = (window.API_BASE_URL || "http://localhost:5050").trim().re
 const API_BASE_URL = /^https?:\/\//i.test(rawApiBaseUrl) ? rawApiBaseUrl : `https://${rawApiBaseUrl}`;
 const SUBMIT_FORM_URL = (window.SUBMIT_FORM_URL || "").trim();
 
+const PAGE_SIZE = 60;
+
 // ==============================================================================
 // 2. STATE MANAGEMENT
 // ==============================================================================
@@ -24,6 +26,11 @@ const state = {
   searchTerm: "",
   currentLightboxIndex: -1,
   isLoading: false,
+  isLoadingMore: false,
+  offset: 0,
+  totalCount: 0,
+  filteredCount: 0,
+  hasMore: false,
   tagCounts: new Map()
 };
 
@@ -39,6 +46,7 @@ const elements = {
   photoCountBadge: document.getElementById("photoCountBadge"),
   refreshBtn: document.getElementById("refreshBtn"),
   loadingOverlay: document.getElementById("loadingOverlay"),
+  scrollSentinel: document.getElementById("scrollSentinel"),
   filterInfoBar: document.getElementById("filterInfoBar"),
   filterStatsText: document.getElementById("filterStatsText"),
   resetFiltersBtn: document.getElementById("resetFiltersBtn"),
@@ -78,12 +86,13 @@ document.addEventListener("DOMContentLoaded", () => {
     submitBtn.classList.remove("hidden");
   }
   initEventListeners();
-  loadGallery(false);
+  initInfiniteScroll();
+  loadGallery(false, false);
 
   // Periodic background refresh every 5 minutes (uses backend cache)
   setInterval(() => {
-    if (document.visibilityState === "visible" && !state.isLoading) {
-      loadGallery(false);
+    if (document.visibilityState === "visible" && !state.isLoading && !state.isLoadingMore) {
+      loadGallery(false, false);
     }
   }, 5 * 60 * 1000);
 });
@@ -124,25 +133,89 @@ function initEventListeners() {
 // ==============================================================================
 // 5. DATA FETCHING & ERROR HANDLING
 // ==============================================================================
-async function loadGallery(isManualRefresh = false) {
-  if (state.isLoading) return;
-  state.isLoading = true;
+function parseSearchInput(raw) {
+  const searchTags = [];
+  const textTokens = [];
+  const parts = (raw || "").trim().split(/\s+/).filter(Boolean);
 
-  elements.refreshBtn.disabled = true;
-  if (elements.loadingOverlay) {
-    elements.loadingOverlay.classList.remove("hidden");
+  for (const part of parts) {
+    if (part.startsWith("#") && part.length > 1) {
+      searchTags.push(part.slice(1).toLowerCase());
+    } else {
+      textTokens.push(part);
+    }
   }
-  if (isManualRefresh) {
-    elements.refreshBtn.classList.add("spinning");
+
+  return {
+    searchTags,
+    textQuery: textTokens.join(" ").toLowerCase()
+  };
+}
+
+function getEffectiveFilters() {
+  const { searchTags, textQuery } = parseSearchInput(state.searchTerm);
+  const combinedTags = new Set(state.selectedTags);
+  for (const t of searchTags) {
+    combinedTags.add(t);
+  }
+  return {
+    tags: Array.from(combinedTags),
+    textQuery,
+    mediaType: state.selectedMediaType
+  };
+}
+
+function initInfiniteScroll() {
+  if (!elements.scrollSentinel || !("IntersectionObserver" in window)) return;
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[0];
+      if (entry && entry.isIntersecting && state.hasMore && !state.isLoading && !state.isLoadingMore) {
+        loadGallery(false, true);
+      }
+    },
+    { rootMargin: "300px" }
+  );
+
+  observer.observe(elements.scrollSentinel);
+}
+
+async function loadGallery(isManualRefresh = false, append = false) {
+  if (append) {
+    if (state.isLoading || state.isLoadingMore || !state.hasMore) return;
+    state.isLoadingMore = true;
+  } else {
+    if (state.isLoading) return;
+    state.isLoading = true;
+    state.offset = 0;
+
+    elements.refreshBtn.disabled = true;
+    if (elements.loadingOverlay) {
+      elements.loadingOverlay.classList.remove("hidden");
+    }
+    if (isManualRefresh) {
+      elements.refreshBtn.classList.add("spinning");
+    }
+
+    showError(false);
+    renderSkeletons(12);
+    elements.emptyState.classList.add("hidden");
+    elements.photoCountBadge.textContent = "Loading...";
   }
 
-  showError(false);
-  renderSkeletons(12);
-  elements.emptyState.classList.add("hidden");
-  elements.photoCountBadge.textContent = "Loading...";
+  const { tags, textQuery, mediaType } = getEffectiveFilters();
+  const params = new URLSearchParams({
+    offset: String(append ? state.offset : 0),
+    limit: String(PAGE_SIZE)
+  });
 
-  const baseEndpoint = `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery`;
-  const endpoint = isManualRefresh ? `${baseEndpoint}?refresh=true` : baseEndpoint;
+  if (isManualRefresh) params.set("refresh", "true");
+  if (mediaType && mediaType !== "all") params.set("mediaType", mediaType);
+  if (tags.length > 0) params.set("tags", tags.join(","));
+  if (textQuery) params.set("q", textQuery);
+
+  const endpoint = `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery?${params.toString()}`;
 
   try {
     const response = await fetch(endpoint, {
@@ -160,29 +233,59 @@ async function loadGallery(isManualRefresh = false) {
       throw new Error(errorMsg);
     }
 
-    const photos = await response.json();
+    const data = await response.json();
+    const items = Array.isArray(data) ? data : data.items;
 
-    if (!Array.isArray(photos)) {
+    if (!Array.isArray(items)) {
       throw new Error("Invalid response format: expected an array of photo objects.");
     }
 
-    state.allPhotos = photos;
-    buildTagMap(photos);
-    renderTagChips();
-    applyFilters();
+    if (append) {
+      state.filteredPhotos = state.filteredPhotos.concat(items);
+      state.allPhotos = state.filteredPhotos;
+      appendGalleryCards(items, state.filteredPhotos.length - items.length);
+    } else {
+      state.filteredPhotos = items;
+      state.allPhotos = items;
 
-    elements.photoCountBadge.textContent = `${photos.length} photo${photos.length === 1 ? "" : "s"}`;
+      if (data.tagCounts && typeof data.tagCounts === "object") {
+        state.tagCounts = new Map(Object.entries(data.tagCounts));
+      } else {
+        buildTagMap(items);
+      }
+
+      renderTagChips();
+      renderGalleryGrid();
+    }
+
+    state.totalCount = typeof data.totalCount === "number" ? data.totalCount : state.filteredPhotos.length;
+    state.filteredCount = typeof data.filteredCount === "number" ? data.filteredCount : state.filteredPhotos.length;
+    state.hasMore = Boolean(data.hasMore);
+    state.offset = (append ? state.offset : 0) + items.length;
+
+    if (elements.scrollSentinel) {
+      elements.scrollSentinel.classList.toggle("hidden", !state.hasMore);
+    }
+
+    updateFilterInfoBar();
+    elements.photoCountBadge.textContent = `${state.totalCount} photo${state.totalCount === 1 ? "" : "s"}`;
   } catch (error) {
     console.error("[DriveGallery] Failed to fetch gallery images:", error);
-    showError(true, "Unable to load gallery", error.message || "Failed to connect to the backend API.");
-    elements.galleryGrid.innerHTML = "";
-    elements.photoCountBadge.textContent = "Offline";
+    if (!append) {
+      showError(true, "Unable to load gallery", error.message || "Failed to connect to the backend API.");
+      elements.galleryGrid.innerHTML = "";
+      elements.photoCountBadge.textContent = "Offline";
+    }
   } finally {
-    state.isLoading = false;
-    elements.refreshBtn.disabled = false;
-    elements.refreshBtn.classList.remove("spinning");
-    if (elements.loadingOverlay) {
-      elements.loadingOverlay.classList.add("hidden");
+    if (append) {
+      state.isLoadingMore = false;
+    } else {
+      state.isLoading = false;
+      elements.refreshBtn.disabled = false;
+      elements.refreshBtn.classList.remove("spinning");
+      if (elements.loadingOverlay) {
+        elements.loadingOverlay.classList.add("hidden");
+      }
     }
   }
 }
@@ -312,62 +415,28 @@ function resetAllFilters() {
 }
 
 function applyFilters() {
-  const query = state.searchTerm;
-  const selectedTags = state.selectedTags;
-  const mediaType = state.selectedMediaType;
-
-  state.filteredPhotos = state.allPhotos.filter((photo) => {
-    // 1. Media type matching
-    if (mediaType !== "all") {
-      const itemType = (photo.mediaType || "image").toLowerCase();
-      if (itemType !== mediaType) return false;
-    }
-
-    // 2. Multi-tag matching (AND combination: photo must have all selected tags)
-    if (selectedTags.size > 0) {
-      const photoTags = Array.isArray(photo.tags)
-        ? photo.tags.map(t => t.toLowerCase())
-        : [];
-      for (const tag of selectedTags) {
-        if (!photoTags.includes(tag)) return false;
-      }
-    }
-
-    // 3. Search query matching (matches title, description, or tags)
-    if (query) {
-      const matchName = photo.name && photo.name.toLowerCase().includes(query);
-      const matchDesc = photo.description && photo.description.toLowerCase().includes(query);
-      const matchTag = Array.isArray(photo.tags) && 
-        photo.tags.some(t => t.toLowerCase().includes(query));
-
-      if (!matchName && !matchDesc && !matchTag) return false;
-    }
-
-    return true;
-  });
-
-  updateFilterInfoBar();
-  renderGalleryGrid();
+  loadGallery(false, false);
 }
 
 function updateFilterInfoBar() {
-  const hasActiveFilter = state.selectedTags.size > 0 || state.searchTerm.length > 0 || state.selectedMediaType !== "all";
+  const { tags, textQuery, mediaType } = getEffectiveFilters();
+  const hasActiveFilter = tags.length > 0 || textQuery.length > 0 || mediaType !== "all";
   if (!hasActiveFilter) {
     elements.filterInfoBar.classList.add("hidden");
     return;
   }
 
   elements.filterInfoBar.classList.remove("hidden");
-  let filterDesc = `Showing ${state.filteredPhotos.length} of ${state.allPhotos.length} items`;
-  if (state.selectedMediaType !== "all") {
-    filterDesc += ` (${state.selectedMediaType}s)`;
+  let filterDesc = `Showing ${state.filteredCount} of ${state.totalCount} items`;
+  if (mediaType !== "all") {
+    filterDesc += ` (${mediaType}s)`;
   }
-  if (state.selectedTags.size > 0) {
-    const tagList = Array.from(state.selectedTags).map(t => `#${t}`).join(", ");
+  if (tags.length > 0) {
+    const tagList = tags.map(t => `#${t}`).join(", ");
     filterDesc += ` tagged ${tagList}`;
   }
-  if (state.searchTerm) {
-    filterDesc += ` matching "${state.searchTerm}"`;
+  if (textQuery) {
+    filterDesc += ` matching "${textQuery}"`;
   }
   elements.filterStatsText.textContent = filterDesc;
 }
@@ -393,8 +462,12 @@ function renderGalleryGrid() {
   }
 
   elements.emptyState.classList.add("hidden");
+  appendGalleryCards(state.filteredPhotos, 0);
+}
 
-  state.filteredPhotos.forEach((photo, index) => {
+function appendGalleryCards(photos, startIndex = 0) {
+  photos.forEach((photo, idx) => {
+    const index = startIndex + idx;
     const card = document.createElement("div");
     card.className = "photo-card";
     card.tabIndex = 0;

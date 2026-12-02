@@ -67,12 +67,17 @@ app.MapGet("/health", () => Results.Ok(new
 }))
 .WithName("HealthCheck");
 
-// Gallery images endpoint (cached 5m by default; ?refresh=true bypasses cache)
+// Gallery images endpoint (cached 5m by default; ?refresh=true bypasses cache; ?limit=N enables sliced pagination)
 app.MapGet("/api/drive-gallery", async (
     IGoogleDriveService driveService,
     ILogger<Program> logger,
     CancellationToken ct,
-    bool refresh = false) =>
+    bool refresh = false,
+    int offset = 0,
+    int? limit = null,
+    string? tags = null,
+    string? q = null,
+    string? mediaType = null) =>
 {
     try
     {
@@ -81,8 +86,74 @@ app.MapGet("/api/drive-gallery", async (
             driveService.InvalidateCache();
         }
 
-        var images = await driveService.GetGalleryImagesAsync(ct);
-        return Results.Ok(images);
+        var allImages = await driveService.GetGalleryImagesAsync(ct);
+
+        // Backwards-compatible full-array response when limit is not specified
+        if (!limit.HasValue)
+        {
+            return Results.Ok(allImages);
+        }
+
+        var safeOffset = Math.Max(0, offset);
+        var safeLimit = Math.Clamp(limit.Value, 1, 200);
+
+        // Compute global tag counts from the full cached list
+        var tagCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in allImages)
+        {
+            if (item.Tags is null) continue;
+            foreach (var tag in item.Tags)
+            {
+                var normalized = tag.Trim().ToLowerInvariant();
+                if (!string.IsNullOrEmpty(normalized))
+                {
+                    tagCounts[normalized] = tagCounts.GetValueOrDefault(normalized) + 1;
+                }
+            }
+        }
+
+        IEnumerable<DriveFileDto> filtered = allImages;
+
+        if (!string.IsNullOrWhiteSpace(mediaType) && !mediaType.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            filtered = filtered.Where(p => string.Equals(p.MediaType ?? "image", mediaType, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(tags))
+        {
+            var requiredTags = tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                   .Select(t => t.ToLowerInvariant())
+                                   .ToArray();
+            if (requiredTags.Length > 0)
+            {
+                filtered = filtered.Where(p =>
+                    p.Tags is not null &&
+                    requiredTags.All(req => p.Tags.Any(t => t.Equals(req, StringComparison.OrdinalIgnoreCase))));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var query = q.Trim();
+            filtered = filtered.Where(p =>
+                (p.Name?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (p.Description?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (p.Tags?.Any(t => t.Contains(query, StringComparison.OrdinalIgnoreCase)) ?? false));
+        }
+
+        var filteredList = filtered as IList<DriveFileDto> ?? filtered.ToList();
+        var pageItems = filteredList.Skip(safeOffset).Take(safeLimit).ToList();
+
+        return Results.Ok(new
+        {
+            items = pageItems,
+            totalCount = allImages.Count,
+            filteredCount = filteredList.Count,
+            offset = safeOffset,
+            limit = safeLimit,
+            hasMore = safeOffset + pageItems.Count < filteredList.Count,
+            tagCounts
+        });
     }
     catch (GoogleDriveApiException ex)
     {
