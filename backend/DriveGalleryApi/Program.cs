@@ -173,6 +173,79 @@ app.MapGet("/api/drive-gallery", async (
 .RequireCors("GalleryCorsPolicy")
 .WithName("GetDriveGallery");
 
+// Open Graph / Twitter Card share page for chat & social link unfurling
+app.MapGet("/api/drive-gallery/share/{id}", async (
+    string id,
+    HttpContext httpContext,
+    IGoogleDriveService driveService,
+    CancellationToken ct) =>
+{
+    var allImages = await driveService.GetGalleryImagesAsync(ct);
+    var item = allImages.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+    if (item is null)
+    {
+        return Results.NotFound();
+    }
+
+    var galleryOrigin = allowedOrigins.FirstOrDefault(o => o.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        ?? "https://gallery.omnischedule.space";
+    var targetUrl = $"{galleryOrigin.TrimEnd('/')}/?id={Uri.EscapeDataString(item.Id)}";
+
+    var request = httpContext.Request;
+    var proxyOrigin = $"{request.Scheme}://{request.Host}";
+    var shareUrl = $"{proxyOrigin}/api/drive-gallery/share/{Uri.EscapeDataString(item.Id)}";
+
+    var isVideo = string.Equals(item.MediaType, "video", StringComparison.OrdinalIgnoreCase);
+    var mediaImage = !string.IsNullOrEmpty(item.FullUrl) ? item.FullUrl : item.ThumbnailUrl;
+    var videoUrl = $"{proxyOrigin}/api/drive-gallery/video/{Uri.EscapeDataString(item.Id)}";
+
+    var encTitle = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(item.Name) ? "Drive Photo Viewer" : item.Name);
+    var encDesc = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(item.Description) ? "Shared from Drive Photo Viewer" : item.Description);
+    var encImage = System.Net.WebUtility.HtmlEncode(mediaImage);
+    var encVideo = System.Net.WebUtility.HtmlEncode(videoUrl);
+    var encShareUrl = System.Net.WebUtility.HtmlEncode(shareUrl);
+    var encTargetUrl = System.Net.WebUtility.HtmlEncode(targetUrl);
+
+    var videoTags = isVideo
+        ? $"""
+            <meta property="og:type" content="video.other" />
+            <meta property="og:video" content="{encVideo}" />
+            <meta property="og:video:secure_url" content="{encVideo}" />
+            <meta property="og:video:type" content="video/mp4" />
+            <meta name="twitter:card" content="summary_large_image" />
+          """
+        : """
+            <meta property="og:type" content="website" />
+            <meta name="twitter:card" content="summary_large_image" />
+          """;
+
+    var html = $"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <title>{encTitle}</title>
+          <meta property="og:title" content="{encTitle}" />
+          <meta property="og:description" content="{encDesc}" />
+          <meta property="og:url" content="{encShareUrl}" />
+          <meta property="og:image" content="{encImage}" />
+          <meta name="twitter:title" content="{encTitle}" />
+          <meta name="twitter:description" content="{encDesc}" />
+          <meta name="twitter:image" content="{encImage}" />
+          {videoTags}
+          <meta http-equiv="refresh" content="0;url={encTargetUrl}" />
+        </head>
+        <body>
+          <p>Redirecting to <a href="{encTargetUrl}">{encTitle}</a>...</p>
+          <script>window.location.replace({System.Text.Json.JsonSerializer.Serialize(targetUrl)});</script>
+        </body>
+        </html>
+        """;
+
+    return Results.Content(html, "text/html; charset=utf-8");
+})
+.WithName("ShareDriveMedia");
+
 // Video streaming proxy endpoint (supports Range requests for HTML5 <video>)
 app.MapGet("/api/drive-gallery/video/{id}", async (
     string id,

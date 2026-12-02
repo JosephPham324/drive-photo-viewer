@@ -81,6 +81,8 @@ const elements = {
 // ==============================================================================
 // 4. INITIALIZATION & EVENT LISTENERS
 // ==============================================================================
+let pendingDeepLinkId = new URLSearchParams(window.location.search).get("id");
+
 document.addEventListener("DOMContentLoaded", () => {
   const submitBtn = document.getElementById("submitBtn");
   if (submitBtn && SUBMIT_FORM_URL) {
@@ -274,6 +276,14 @@ async function loadGallery(isManualRefresh = false, append = false) {
 
     updateFilterInfoBar();
     elements.photoCountBadge.textContent = `${state.totalCount} photo${state.totalCount === 1 ? "" : "s"}`;
+
+    if (!append && pendingDeepLinkId) {
+      const targetIdx = state.filteredPhotos.findIndex((p) => p.id === pendingDeepLinkId);
+      pendingDeepLinkId = null;
+      if (targetIdx !== -1) {
+        openLightbox(targetIdx);
+      }
+    }
   } catch (error) {
     console.error("[DriveGallery] Failed to fetch gallery images:", error);
     if (!append) {
@@ -724,13 +734,10 @@ async function copyEmbedCode() {
   const photo = state.filteredPhotos[state.currentLightboxIndex];
   if (!photo) return;
 
-  const isVideo = (photo.mediaType || "").toLowerCase() === "video";
-  const embedUrl = isVideo
-    ? `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery/video/${encodeURIComponent(photo.id)}`
-    : photo.fullUrl;
+  const shareUrl = `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery/share/${encodeURIComponent(photo.id)}`;
 
   try {
-    await navigator.clipboard.writeText(embedUrl);
+    await navigator.clipboard.writeText(shareUrl);
     if (elements.lightboxEmbedLabel) {
       elements.lightboxEmbedLabel.textContent = "Copied!";
     }
