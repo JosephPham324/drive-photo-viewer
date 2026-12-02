@@ -66,6 +66,8 @@ const elements = {
   lightboxSpinner: document.getElementById("lightboxSpinner"),
   lightboxCounter: document.getElementById("lightboxCounter"),
   lightboxTitle: document.getElementById("lightboxTitle"),
+  lightboxEmbedBtn: document.getElementById("lightboxEmbedBtn"),
+  lightboxEmbedLabel: document.getElementById("lightboxEmbedLabel"),
   lightboxDescription: document.getElementById("lightboxDescription"),
   lightboxDate: document.getElementById("lightboxDate"),
   lightboxDimensions: document.getElementById("lightboxDimensions"),
@@ -122,6 +124,9 @@ function initEventListeners() {
   elements.lightboxBackdrop.addEventListener("click", closeLightbox);
   elements.lightboxPrevBtn.addEventListener("click", showPrevPhoto);
   elements.lightboxNextBtn.addEventListener("click", showNextPhoto);
+  if (elements.lightboxEmbedBtn) {
+    elements.lightboxEmbedBtn.addEventListener("click", copyEmbedCode);
+  }
 
   // Global Keyboard Navigation
   document.addEventListener("keydown", handleKeyDown);
@@ -383,13 +388,20 @@ function updateTagChipsActiveState() {
   });
 }
 
+let searchDebounceTimer = null;
+
 function handleSearchInput(e) {
   state.searchTerm = e.target.value.trim().toLowerCase();
   elements.clearSearchBtn.classList.toggle("hidden", state.searchTerm.length === 0);
-  applyFilters();
+
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => {
+    applyFilters();
+  }, 300);
 }
 
 function clearSearch() {
+  clearTimeout(searchDebounceTimer);
   elements.searchInput.value = "";
   state.searchTerm = "";
   elements.clearSearchBtn.classList.add("hidden");
@@ -704,6 +716,35 @@ function showNextPhoto() {
     (state.currentLightboxIndex + 1) % state.filteredPhotos.length;
   updateLightboxContent();
   preloadAdjacentImages(state.currentLightboxIndex);
+}
+
+let embedFeedbackTimer = null;
+
+async function copyEmbedCode() {
+  const photo = state.filteredPhotos[state.currentLightboxIndex];
+  if (!photo) return;
+
+  const isVideo = (photo.mediaType || "").toLowerCase() === "video";
+  const embedUrl = isVideo
+    ? `${API_BASE_URL.replace(/\/+$/, "")}/api/drive-gallery/video/${encodeURIComponent(photo.id)}`
+    : photo.fullUrl;
+
+  try {
+    await navigator.clipboard.writeText(embedUrl);
+    if (elements.lightboxEmbedLabel) {
+      elements.lightboxEmbedLabel.textContent = "Copied!";
+    }
+    if (elements.lightboxEmbedBtn) {
+      elements.lightboxEmbedBtn.classList.add("copied");
+    }
+    clearTimeout(embedFeedbackTimer);
+    embedFeedbackTimer = setTimeout(() => {
+      if (elements.lightboxEmbedLabel) elements.lightboxEmbedLabel.textContent = "Embed";
+      if (elements.lightboxEmbedBtn) elements.lightboxEmbedBtn.classList.remove("copied");
+    }, 1800);
+  } catch (err) {
+    console.error("[DriveGallery] Failed to copy embed code:", err);
+  }
 }
 
 function preloadAdjacentImages(currentIndex) {
