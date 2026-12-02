@@ -199,7 +199,13 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
     var shareUrl = $"{proxyOrigin}/api/drive-gallery/share/{Uri.EscapeDataString(item.Id)}";
 
     var isVideo = string.Equals(item.MediaType, "video", StringComparison.OrdinalIgnoreCase);
-    var mediaImage = !string.IsNullOrEmpty(item.FullUrl) ? item.FullUrl : item.ThumbnailUrl;
+    var mediaImage = isVideo
+        ? item.ThumbnailUrl
+        : (!string.IsNullOrEmpty(item.FullUrl) ? item.FullUrl : item.ThumbnailUrl);
+    if (!string.IsNullOrEmpty(mediaImage) && mediaImage.StartsWith('/'))
+    {
+        mediaImage = $"{proxyOrigin}{mediaImage}";
+    }
     var videoUrl = $"{proxyOrigin}/api/drive-gallery/video/{Uri.EscapeDataString(item.Id)}";
 
     var encTitle = System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(item.Name) ? "Drive Photo Viewer" : item.Name);
@@ -209,12 +215,20 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
     var encShareUrl = System.Net.WebUtility.HtmlEncode(shareUrl);
     var encTargetUrl = System.Net.WebUtility.HtmlEncode(targetUrl);
 
+    var videoDimensionTags = (isVideo && item.Width > 0 && item.Height > 0)
+        ? $"""
+            <meta property="og:video:width" content="{item.Width}" />
+            <meta property="og:video:height" content="{item.Height}" />
+          """
+        : "";
+
     var videoTags = isVideo
         ? $"""
             <meta property="og:type" content="video.other" />
             <meta property="og:video" content="{encVideo}" />
             <meta property="og:video:secure_url" content="{encVideo}" />
             <meta property="og:video:type" content="video/mp4" />
+            {videoDimensionTags}
             <meta name="twitter:card" content="summary_large_image" />
           """
         : """
