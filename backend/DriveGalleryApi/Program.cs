@@ -222,6 +222,13 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
             <meta name="twitter:card" content="summary_large_image" />
           """;
 
+    var dimensionTags = (item.Width > 0 && item.Height > 0)
+        ? $"""
+            <meta property="og:image:width" content="{item.Width}" />
+            <meta property="og:image:height" content="{item.Height}" />
+          """
+        : "";
+
     var html = $"""
         <!DOCTYPE html>
         <html lang="en">
@@ -232,11 +239,11 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
           <meta property="og:description" content="{encDesc}" />
           <meta property="og:url" content="{encShareUrl}" />
           <meta property="og:image" content="{encImage}" />
+          {dimensionTags}
           <meta name="twitter:title" content="{encTitle}" />
           <meta name="twitter:description" content="{encDesc}" />
           <meta name="twitter:image" content="{encImage}" />
           {videoTags}
-          <meta http-equiv="refresh" content="0;url={encTargetUrl}" />
         </head>
         <body>
           <p>Redirecting to <a href="{encTargetUrl}">{encTitle}</a>...</p>
