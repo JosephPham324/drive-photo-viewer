@@ -187,7 +187,10 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
         return Results.NotFound();
     }
 
-    var galleryOrigin = allowedOrigins.FirstOrDefault(o => o.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+    var galleryOrigin = builder.Configuration["Gallery:PublicUrl"]
+        ?? allowedOrigins.FirstOrDefault(o =>
+            o.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !o.EndsWith(".github.io", StringComparison.OrdinalIgnoreCase))
         ?? "https://gallery.omnischedule.space";
     var targetUrl = $"{galleryOrigin.TrimEnd('/')}/?id={Uri.EscapeDataString(item.Id)}";
 
