@@ -174,7 +174,7 @@ public class GoogleDriveServiceTests
         Assert.Equal(1920, vid.Width);
         Assert.Equal(1080, vid.Height);
         Assert.Equal(15500, vid.DurationMillis);
-        Assert.Equal("/api/drive-gallery/video/vid-1", vid.FullUrl);
+        Assert.Equal("https://drive.google.com/file/d/vid-1/preview", vid.FullUrl);
         Assert.Equal("https://lh3.googleusercontent.com/d/vid-1=s600", vid.ThumbnailUrl);
     }
 

@@ -148,7 +148,7 @@ public class GoogleDriveService : IGoogleDriveService
                 var height = isVideo ? file.VideoMediaMetadata?.Height : file.ImageMediaMetadata?.Height;
                 var thumbnailUrl = $"https://lh3.googleusercontent.com/d/{file.Id}=s600";
                 var fullUrl = isVideo
-                    ? $"/api/drive-gallery/video/{file.Id}"
+                    ? $"https://drive.google.com/file/d/{file.Id}/preview"
                     : (isGif
                         ? $"https://lh3.googleusercontent.com/d/{file.Id}=s0"
                         : $"https://lh3.googleusercontent.com/d/{file.Id}=s1600");
