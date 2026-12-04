@@ -198,16 +198,21 @@ public class ApiEndpointsIntegrationTests : IClassFixture<WebApplicationFactory<
 
         var client = factory.CreateClient();
 
-        var viewResp = await client.PostAsJsonAsync("/api/analytics/event", new { fileId = "photo-1", eventType = "view" });
+        using var viewReq = new HttpRequestMessage(HttpMethod.Post, "/api/drive-gallery/analytics/event")
+        {
+            Content = JsonContent.Create(new { fileId = "photo-1", eventType = "view" })
+        };
+        viewReq.Headers.Add("CF-Connecting-IP", "203.0.113.55");
+        var viewResp = await client.SendAsync(viewReq);
         Assert.Equal(HttpStatusCode.Accepted, viewResp.StatusCode);
 
-        var shareResp = await client.PostAsJsonAsync("/api/analytics/event", new { fileId = "photo-1", eventType = "share" });
+        var shareResp = await client.PostAsJsonAsync("/api/drive-gallery/analytics/event", new { fileId = "photo-1", eventType = "share" });
         Assert.Equal(HttpStatusCode.Accepted, shareResp.StatusCode);
 
         var sharePageResp = await client.GetAsync("/api/drive-gallery/share/photo-1");
         Assert.Equal(HttpStatusCode.OK, sharePageResp.StatusCode);
 
-        using var summaryReq = new HttpRequestMessage(HttpMethod.Get, "/api/analytics");
+        using var summaryReq = new HttpRequestMessage(HttpMethod.Get, "/api/drive-gallery/analytics");
         summaryReq.Headers.Add("X-Admin-Secret", "valid-admin-secret-test-token");
         var summaryResp = await client.SendAsync(summaryReq);
         Assert.Equal(HttpStatusCode.OK, summaryResp.StatusCode);
@@ -217,6 +222,10 @@ public class ApiEndpointsIntegrationTests : IClassFixture<WebApplicationFactory<
         Assert.Equal(1, doc.RootElement.GetProperty("totalViews").GetInt64());
         Assert.Equal(1, doc.RootElement.GetProperty("totalShares").GetInt64());
         Assert.Equal(1, doc.RootElement.GetProperty("totalShareVisits").GetInt64());
+        Assert.True(doc.RootElement.GetProperty("uniqueIpsCount").GetInt32() >= 1);
+
+        var topIps = doc.RootElement.GetProperty("topIps");
+        Assert.Contains(topIps.EnumerateArray(), ip => ip.GetProperty("ip").GetString() == "203.0.113.55");
 
         var topFiles = doc.RootElement.GetProperty("topFiles");
         Assert.Equal(1, topFiles.GetArrayLength());

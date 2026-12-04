@@ -5,6 +5,8 @@ namespace DriveGalleryApi.Services;
 
 public sealed class JsonAnalyticsService : IAnalyticsService
 {
+    private const int MaxRecentEvents = 200;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -40,7 +42,7 @@ public sealed class JsonAnalyticsService : IAnalyticsService
         _store = LoadFromDisk();
     }
 
-    public bool TryRecordEvent(string fileId, string eventType)
+    public bool TryRecordEvent(string fileId, string eventType, string? clientIp = null)
     {
         if (string.IsNullOrWhiteSpace(fileId) || fileId.Length > 200)
         {
@@ -54,6 +56,7 @@ public sealed class JsonAnalyticsService : IAnalyticsService
             return false;
         }
 
+        var normalizedIp = NormalizeIp(clientIp);
         var now = DateTimeOffset.UtcNow;
         var dayKey = now.ToString("yyyy-MM-dd");
 
@@ -71,8 +74,26 @@ public sealed class JsonAnalyticsService : IAnalyticsService
                 _store.Daily[dayKey] = dailyBucket;
             }
 
-            IncrementCounters(fileStats, dailyBucket, normalizedType, now);
-            PruneOldDailyBuckets();
+            if (!_store.Ips.TryGetValue(normalizedIp, out var ipStats))
+            {
+                ipStats = new IpAnalyticsStats { Ip = normalizedIp, FirstSeenAt = now };
+                _store.Ips[normalizedIp] = ipStats;
+            }
+
+            IncrementCounters(fileStats, dailyBucket, ipStats, normalizedType, now);
+
+            _store.RecentEvents.Add(new AnalyticsRecentEvent
+            {
+                Timestamp = now,
+                Ip = normalizedIp,
+                EventType = normalizedType,
+                FileId = normalizedId
+            });
+
+            if (_store.RecentEvents.Count > MaxRecentEvents)
+            {
+                _store.RecentEvents.RemoveRange(0, _store.RecentEvents.Count - MaxRecentEvents);
+            }
         }
 
         SchedulePersist();
@@ -86,10 +107,12 @@ public sealed class JsonAnalyticsService : IAnalyticsService
     {
         var itemLookup = galleryItems.ToDictionary(i => i.Id, i => i, StringComparer.Ordinal);
         var safeTop = Math.Clamp(topCount, 1, 100);
-        var safeDays = Math.Clamp(days, 1, 90);
+        var safeDays = Math.Clamp(days, 1, 365);
 
         List<FileAnalyticsStats> fileSnapshots;
         Dictionary<string, DailyAnalyticsBucket> dailySnapshots;
+        List<IpAnalyticsStats> ipSnapshots;
+        List<AnalyticsRecentEvent> recentSnapshots;
 
         lock (_stateLock)
         {
@@ -112,6 +135,21 @@ public sealed class JsonAnalyticsService : IAnalyticsService
                     ShareVisits = kv.Value.ShareVisits
                 },
                 StringComparer.Ordinal);
+
+            ipSnapshots = _store.Ips.Values.Select(ip => new IpAnalyticsStats
+            {
+                Ip = ip.Ip,
+                Views = ip.Views,
+                Shares = ip.Shares,
+                ShareVisits = ip.ShareVisits,
+                FirstSeenAt = ip.FirstSeenAt,
+                LastSeenAt = ip.LastSeenAt
+            }).ToList();
+
+            recentSnapshots = _store.RecentEvents
+                .OrderByDescending(e => e.Timestamp)
+                .Take(100)
+                .ToList();
         }
 
         long totalViews = 0;
@@ -154,47 +192,80 @@ public sealed class JsonAnalyticsService : IAnalyticsService
             })
             .ToList();
 
+        var topIps = ipSnapshots
+            .OrderByDescending(ip => ip.Views + ip.Shares + ip.ShareVisits)
+            .ThenByDescending(ip => ip.LastSeenAt)
+            .Take(safeTop)
+            .Select(ip => new TopIpAnalyticsDto(
+                ip.Ip,
+                ip.Views,
+                ip.Shares,
+                ip.ShareVisits,
+                ip.FirstSeenAt,
+                ip.LastSeenAt))
+            .ToList();
+
+        var recentEvents = recentSnapshots
+            .Select(e =>
+            {
+                itemLookup.TryGetValue(e.FileId, out var meta);
+                return new RecentEventAnalyticsDto(
+                    e.Timestamp,
+                    e.Ip,
+                    e.EventType,
+                    e.FileId,
+                    meta?.Name ?? e.FileId,
+                    meta?.MediaType ?? "image");
+            })
+            .ToList();
+
         return new AnalyticsSummaryResponse(
             totalViews,
             totalShares,
             totalShareVisits,
             fileSnapshots.Count,
+            ipSnapshots.Count,
             dailyList,
-            topFiles);
+            topFiles,
+            topIps,
+            recentEvents);
+    }
+
+    private static string NormalizeIp(string? rawIp)
+    {
+        if (string.IsNullOrWhiteSpace(rawIp)) return "unknown";
+        var cleaned = rawIp.Trim();
+        if (cleaned.Length > 64) cleaned = cleaned[..64];
+        return cleaned;
     }
 
     private static void IncrementCounters(
         FileAnalyticsStats fileStats,
         DailyAnalyticsBucket dailyBucket,
+        IpAnalyticsStats ipStats,
         string eventType,
         DateTimeOffset now)
     {
         fileStats.LastAccessedAt = now;
+        ipStats.LastSeenAt = now;
+
         switch (eventType)
         {
             case "view":
                 fileStats.Views++;
                 dailyBucket.Views++;
+                ipStats.Views++;
                 break;
             case "share":
                 fileStats.Shares++;
                 dailyBucket.Shares++;
+                ipStats.Shares++;
                 break;
             case "share_visit":
                 fileStats.ShareVisits++;
                 dailyBucket.ShareVisits++;
+                ipStats.ShareVisits++;
                 break;
-        }
-    }
-
-    private void PruneOldDailyBuckets()
-    {
-        if (_store.Daily.Count <= 90) return;
-        var cutoff = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-90).ToString("yyyy-MM-dd");
-        var staleKeys = _store.Daily.Keys.Where(k => string.CompareOrdinal(k, cutoff) < 0).ToList();
-        foreach (var key in staleKeys)
-        {
-            _store.Daily.Remove(key);
         }
     }
 
@@ -213,8 +284,10 @@ public sealed class JsonAnalyticsService : IAnalyticsService
 
             return new AnalyticsStoreData
             {
-                Files = new Dictionary<string, FileAnalyticsStats>(loaded.Files, StringComparer.Ordinal),
-                Daily = new Dictionary<string, DailyAnalyticsBucket>(loaded.Daily, StringComparer.Ordinal)
+                Files = new Dictionary<string, FileAnalyticsStats>(loaded.Files ?? new(), StringComparer.Ordinal),
+                Daily = new Dictionary<string, DailyAnalyticsBucket>(loaded.Daily ?? new(), StringComparer.Ordinal),
+                Ips = new Dictionary<string, IpAnalyticsStats>(loaded.Ips ?? new(), StringComparer.Ordinal),
+                RecentEvents = loaded.RecentEvents ?? new List<AnalyticsRecentEvent>()
             };
         }
         catch (Exception ex)

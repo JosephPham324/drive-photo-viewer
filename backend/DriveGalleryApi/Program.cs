@@ -197,7 +197,7 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
         return Results.NotFound();
     }
 
-    analyticsService.TryRecordEvent(item.Id, "share_visit");
+    analyticsService.TryRecordEvent(item.Id, "share_visit", GetClientIp(httpContext));
 
     var galleryOrigin = builder.Configuration["Gallery:PublicUrl"]
         ?? allowedOrigins.FirstOrDefault(o =>
@@ -358,8 +358,36 @@ static IResult? ValidateAdminSecret(HttpContext context, GoogleDriveOptions opti
     return null;
 }
 
+static string GetClientIp(HttpContext context)
+{
+    if (context.Request.Headers.TryGetValue("CF-Connecting-IP", out var cfIp) &&
+        !string.IsNullOrWhiteSpace(cfIp))
+    {
+        return cfIp.ToString().Trim();
+    }
+
+    if (context.Request.Headers.TryGetValue("X-Forwarded-For", out var forwardedFor) &&
+        !string.IsNullOrWhiteSpace(forwardedFor))
+    {
+        var first = forwardedFor.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(first))
+        {
+            return first;
+        }
+    }
+
+    if (context.Request.Headers.TryGetValue("X-Real-IP", out var realIp) &&
+        !string.IsNullOrWhiteSpace(realIp))
+    {
+        return realIp.ToString().Trim();
+    }
+
+    return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+}
+
 // Track file view or share event from gallery UI
 var recordAnalyticsHandler = (
+    HttpContext httpContext,
     AnalyticsEventRequest request,
     IAnalyticsService analyticsService) =>
 {
@@ -371,7 +399,7 @@ var recordAnalyticsHandler = (
         return Results.BadRequest(new { error = "Invalid analytics event payload." });
     }
 
-    var recorded = analyticsService.TryRecordEvent(request.FileId, request.EventType);
+    var recorded = analyticsService.TryRecordEvent(request.FileId, request.EventType, GetClientIp(httpContext));
     return recorded
         ? Results.Accepted()
         : Results.BadRequest(new { error = "Invalid analytics event payload." });

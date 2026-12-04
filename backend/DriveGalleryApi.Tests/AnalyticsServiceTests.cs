@@ -52,10 +52,10 @@ public class AnalyticsServiceTests : IDisposable
     {
         var service = CreateService();
 
-        Assert.True(service.TryRecordEvent("file-1", "view"));
-        Assert.True(service.TryRecordEvent("file-1", "view"));
-        Assert.True(service.TryRecordEvent("file-1", "share"));
-        Assert.True(service.TryRecordEvent("file-2", "share_visit"));
+        Assert.True(service.TryRecordEvent("file-1", "view", "203.0.113.10"));
+        Assert.True(service.TryRecordEvent("file-1", "view", "203.0.113.10"));
+        Assert.True(service.TryRecordEvent("file-1", "share", "198.51.100.42"));
+        Assert.True(service.TryRecordEvent("file-2", "share_visit", "198.51.100.42"));
 
         var items = new List<DriveFileDto>
         {
@@ -69,11 +69,15 @@ public class AnalyticsServiceTests : IDisposable
         Assert.Equal(1, summary.TotalShares);
         Assert.Equal(1, summary.TotalShareVisits);
         Assert.Equal(2, summary.TrackedFilesCount);
+        Assert.Equal(2, summary.UniqueIpsCount);
         Assert.Equal(7, summary.Daily.Count);
         Assert.Equal("file-1", summary.TopFiles[0].FileId);
         Assert.Equal("Sunset.jpg", summary.TopFiles[0].Name);
         Assert.Equal(2, summary.TopFiles[0].Views);
         Assert.Equal(1, summary.TopFiles[0].Shares);
+        Assert.Equal(2, summary.TopIps.Count);
+        Assert.Equal(4, summary.RecentEvents.Count);
+        Assert.Equal("198.51.100.42", summary.RecentEvents[0].Ip);
     }
 
     [Fact]

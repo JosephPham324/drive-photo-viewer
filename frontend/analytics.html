@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Analytics | Drive Gallery</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="analytics.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23dc2626'><path d='M4 5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H4zm14 3a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM4 17l5-6 3.5 4.5 2.5-3 5 6.5H4z'/></svg>">
+</head>
+<body>
+  <header class="gallery-header">
+    <div class="header-container">
+      <div class="brand">
+        <a href="index.html" class="back-link" title="Back to gallery" aria-label="Back to gallery">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+        </a>
+        <div class="brand-text">
+          <h1>Gallery Analytics</h1>
+          <p class="subtitle">File accesses, shares &amp; visitor IPs</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <select id="rangeSelect" class="range-select hidden" aria-label="Date range">
+          <option value="14">Last 14 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="365">Last 365 days</option>
+        </select>
+        <button id="refreshBtn" class="icon-btn hidden" type="button" title="Refresh analytics" aria-label="Refresh analytics">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M23 4v6h-6"></path>
+            <path d="M1 20v-6h6"></path>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+        <button id="lockBtn" class="btn btn-secondary btn-sm hidden" type="button">Lock</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="analytics-page-main">
+    <!-- Auth Gate -->
+    <section id="authCard" class="auth-card">
+      <div class="auth-card-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="28" height="28">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </div>
+      <h2>Admin Access Required</h2>
+      <p class="auth-card-desc">Enter your server <code>AdminSecret</code> to view file access, share, and IP analytics.</p>
+      <form id="authForm" class="analytics-auth-row">
+        <input type="password" id="secretInput" placeholder="Enter admin secret..." autocomplete="current-password" required>
+        <button type="submit" class="btn btn-primary">Unlock</button>
+      </form>
+      <p id="authError" class="analytics-error hidden"></p>
+    </section>
+
+    <!-- Full Dashboard -->
+    <div id="dashboard" class="dashboard hidden">
+      <!-- KPI Row -->
+      <section class="kpi-grid-5">
+        <div class="analytics-kpi-card">
+          <span class="kpi-label">File Views</span>
+          <strong id="kpiTotalViews" class="kpi-value">0</strong>
+        </div>
+        <div class="analytics-kpi-card">
+          <span class="kpi-label">Share Copies</span>
+          <strong id="kpiTotalShares" class="kpi-value">0</strong>
+        </div>
+        <div class="analytics-kpi-card">
+          <span class="kpi-label">Share Visits</span>
+          <strong id="kpiTotalShareVisits" class="kpi-value">0</strong>
+        </div>
+        <div class="analytics-kpi-card">
+          <span class="kpi-label">Tracked Files</span>
+          <strong id="kpiTrackedFiles" class="kpi-value">0</strong>
+        </div>
+        <div class="analytics-kpi-card">
+          <span class="kpi-label">Unique IPs</span>
+          <strong id="kpiUniqueIps" class="kpi-value">0</strong>
+        </div>
+      </section>
+
+      <!-- Daily Activity Chart -->
+      <section class="panel-card">
+        <div class="analytics-section-header">
+          <h2 id="chartTitle">Daily Activity (Last 30 Days)</h2>
+          <div class="analytics-legend">
+            <span><i class="legend-dot dot-views"></i>Views</span>
+            <span><i class="legend-dot dot-shares"></i>Shares</span>
+            <span><i class="legend-dot dot-visits"></i>Share Visits</span>
+          </div>
+        </div>
+        <div id="analyticsChart" class="analytics-chart analytics-chart-lg"></div>
+      </section>
+
+      <!-- Two-column: Top Files & Top IPs -->
+      <section class="two-col-grid">
+        <div class="panel-card">
+          <div class="analytics-section-header">
+            <h2>Top Accessed &amp; Shared Files</h2>
+          </div>
+          <div id="topFilesList" class="analytics-top-list"></div>
+        </div>
+
+        <div class="panel-card">
+          <div class="analytics-section-header">
+            <h2>Top Visitor IPs</h2>
+          </div>
+          <div id="topIpsList" class="analytics-top-list"></div>
+        </div>
+      </section>
+
+      <!-- Recent Activity Log -->
+      <section class="panel-card">
+        <div class="analytics-section-header">
+          <h2>Recent Activity Log</h2>
+          <span id="recentCountBadge" class="badge">0 events</span>
+        </div>
+        <div class="table-wrapper">
+          <table class="activity-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>IP Address</th>
+                <th>Event</th>
+                <th>File</th>
+              </tr>
+            </thead>
+            <tbody id="recentEventsBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="analytics.js"></script>
+</body>
+</html>

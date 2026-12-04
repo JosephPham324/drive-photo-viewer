@@ -75,24 +75,7 @@ const elements = {
   lightboxOriginalLink: document.getElementById("lightboxOriginalLink"),
   lightboxCloseBtn: document.getElementById("lightboxCloseBtn"),
   lightboxPrevBtn: document.getElementById("lightboxPrevBtn"),
-  lightboxNextBtn: document.getElementById("lightboxNextBtn"),
-
-  // Analytics
-  analyticsModal: document.getElementById("analyticsModal"),
-  analyticsBackdrop: document.getElementById("analyticsBackdrop"),
-  analyticsCloseBtn: document.getElementById("analyticsCloseBtn"),
-  analyticsRefreshBtn: document.getElementById("analyticsRefreshBtn"),
-  analyticsLockBtn: document.getElementById("analyticsLockBtn"),
-  analyticsAuthForm: document.getElementById("analyticsAuthForm"),
-  analyticsSecretInput: document.getElementById("analyticsSecretInput"),
-  analyticsAuthError: document.getElementById("analyticsAuthError"),
-  analyticsBody: document.getElementById("analyticsBody"),
-  kpiTotalViews: document.getElementById("kpiTotalViews"),
-  kpiTotalShares: document.getElementById("kpiTotalShares"),
-  kpiTotalShareVisits: document.getElementById("kpiTotalShareVisits"),
-  kpiTrackedFiles: document.getElementById("kpiTrackedFiles"),
-  analyticsChart: document.getElementById("analyticsChart"),
-  analyticsTopFiles: document.getElementById("analyticsTopFiles")
+  lightboxNextBtn: document.getElementById("lightboxNextBtn")
 };
 
 // ==============================================================================
@@ -872,10 +855,8 @@ function formatDuration(millis) {
 }
 
 // ==============================================================================
-// 10. ANALYTICS TRACKING & DASHBOARD
+// 10. ANALYTICS TRACKING
 // ==============================================================================
-const ANALYTICS_SECRET_KEY = "driveGalleryAdminSecret";
-
 function trackAnalyticsEvent(fileId, eventType) {
   if (!fileId || !eventType) return;
   try {
@@ -890,227 +871,9 @@ function trackAnalyticsEvent(fileId, eventType) {
   }
 }
 
-function shouldOpenAnalyticsFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  return params.has("analytics") || window.location.hash === "#analytics";
-}
-
 function initAnalyticsListeners() {
-  if (!elements.analyticsModal) return;
-
-  elements.analyticsCloseBtn?.addEventListener("click", closeAnalyticsModal);
-  elements.analyticsBackdrop?.addEventListener("click", closeAnalyticsModal);
-
-  elements.analyticsRefreshBtn?.addEventListener("click", () => {
-    const secret = sessionStorage.getItem(ANALYTICS_SECRET_KEY);
-    if (secret) loadAnalyticsDashboard(secret);
-  });
-
-  elements.analyticsLockBtn?.addEventListener("click", () => {
-    sessionStorage.removeItem(ANALYTICS_SECRET_KEY);
-    showAnalyticsAuthGate();
-  });
-
-  elements.analyticsAuthForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const secret = elements.analyticsSecretInput?.value.trim() || "";
-    if (!secret) return;
-    await loadAnalyticsDashboard(secret);
-  });
-
-  window.addEventListener("hashchange", () => {
-    if (shouldOpenAnalyticsFromUrl()) {
-      openAnalyticsModal();
-    }
-  });
-
-  if (shouldOpenAnalyticsFromUrl()) {
-    openAnalyticsModal();
+  const params = new URLSearchParams(window.location.search);
+  if (params.has("analytics") || window.location.hash === "#analytics") {
+    window.location.replace("analytics.html");
   }
-}
-
-function openAnalyticsModal() {
-  elements.analyticsModal.classList.remove("hidden");
-  document.body.style.overflow = "hidden";
-
-  const savedSecret = sessionStorage.getItem(ANALYTICS_SECRET_KEY);
-  if (savedSecret) {
-    loadAnalyticsDashboard(savedSecret);
-  } else {
-    showAnalyticsAuthGate();
-  }
-}
-
-function closeAnalyticsModal() {
-  elements.analyticsModal.classList.add("hidden");
-  if (state.currentLightboxIndex === -1) {
-    document.body.style.overflow = "";
-  }
-  if (shouldOpenAnalyticsFromUrl()) {
-    const url = new URL(window.location.href);
-    url.searchParams.delete("analytics");
-    if (url.hash === "#analytics") url.hash = "";
-    history.replaceState(null, "", url.toString());
-  }
-}
-
-function showAnalyticsAuthGate(errorMessage = "") {
-  elements.analyticsAuthForm.classList.remove("hidden");
-  elements.analyticsBody.classList.add("hidden");
-  elements.analyticsRefreshBtn?.classList.add("hidden");
-  elements.analyticsLockBtn?.classList.add("hidden");
-
-  if (errorMessage) {
-    elements.analyticsAuthError.textContent = errorMessage;
-    elements.analyticsAuthError.classList.remove("hidden");
-  } else {
-    elements.analyticsAuthError.classList.add("hidden");
-  }
-
-  if (elements.analyticsSecretInput) {
-    elements.analyticsSecretInput.value = "";
-    elements.analyticsSecretInput.focus();
-  }
-}
-
-async function loadAnalyticsDashboard(secret) {
-  elements.analyticsAuthError.classList.add("hidden");
-
-  try {
-    const response = await fetch(`${API_BASE_URL}/api/drive-gallery/analytics?top=25&days=14`, {
-      headers: { "X-Admin-Secret": secret }
-    });
-
-    if (response.status === 401) {
-      sessionStorage.removeItem(ANALYTICS_SECRET_KEY);
-      showAnalyticsAuthGate("Invalid admin secret. Please try again.");
-      return;
-    }
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const data = await response.json();
-    sessionStorage.setItem(ANALYTICS_SECRET_KEY, secret);
-
-    elements.analyticsAuthForm.classList.add("hidden");
-    elements.analyticsBody.classList.remove("hidden");
-    elements.analyticsRefreshBtn?.classList.remove("hidden");
-    elements.analyticsLockBtn?.classList.remove("hidden");
-
-    renderAnalyticsDashboard(data);
-  } catch (err) {
-    console.error("[DriveGallery] Failed to load analytics:", err);
-    showAnalyticsAuthGate("Unable to connect to the analytics API.");
-  }
-}
-
-function renderAnalyticsDashboard(data) {
-  elements.kpiTotalViews.textContent = (data.totalViews ?? 0).toLocaleString();
-  elements.kpiTotalShares.textContent = (data.totalShares ?? 0).toLocaleString();
-  elements.kpiTotalShareVisits.textContent = (data.totalShareVisits ?? 0).toLocaleString();
-  elements.kpiTrackedFiles.textContent = (data.trackedFilesCount ?? 0).toLocaleString();
-
-  renderAnalyticsChart(data.daily || []);
-  renderAnalyticsTopFiles(data.topFiles || []);
-}
-
-function renderAnalyticsChart(daily) {
-  elements.analyticsChart.innerHTML = "";
-  if (daily.length === 0) return;
-
-  const maxVal = Math.max(
-    1,
-    ...daily.map((d) => Math.max(d.views || 0, d.shares || 0, d.shareVisits || 0))
-  );
-
-  daily.forEach((day) => {
-    const col = document.createElement("div");
-    col.className = "chart-day";
-    col.title = `${day.date}: ${day.views} views, ${day.shares} shares, ${day.shareVisits} share visits`;
-
-    const bars = document.createElement("div");
-    bars.className = "chart-bars";
-
-    const addBar = (val, cls) => {
-      const bar = document.createElement("div");
-      bar.className = `chart-bar ${cls}`;
-      const pct = val > 0 ? Math.max(6, Math.round((val / maxVal) * 100)) : 2;
-      bar.style.height = `${pct}%`;
-      bars.appendChild(bar);
-    };
-
-    addBar(day.views || 0, "bar-views");
-    addBar(day.shares || 0, "bar-shares");
-    addBar(day.shareVisits || 0, "bar-visits");
-
-    const label = document.createElement("span");
-    label.className = "chart-label";
-    label.textContent = day.date.slice(5); // MM-DD
-
-    col.appendChild(bars);
-    col.appendChild(label);
-    elements.analyticsChart.appendChild(col);
-  });
-}
-
-function renderAnalyticsTopFiles(topFiles) {
-  elements.analyticsTopFiles.innerHTML = "";
-  if (topFiles.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "analytics-empty";
-    empty.textContent = "No file accesses or shares recorded yet.";
-    elements.analyticsTopFiles.appendChild(empty);
-    return;
-  }
-
-  topFiles.forEach((item) => {
-    const row = document.createElement("div");
-    row.className = "analytics-top-row";
-
-    if (item.thumbnailUrl) {
-      const img = document.createElement("img");
-      img.className = "analytics-thumb";
-      img.src = item.thumbnailUrl;
-      img.alt = item.name || "Thumbnail";
-      img.referrerPolicy = "no-referrer";
-      row.appendChild(img);
-    }
-
-    const info = document.createElement("div");
-    info.className = "analytics-file-info";
-
-    const name = document.createElement("div");
-    name.className = "analytics-file-name";
-    name.textContent = item.name || item.fileId;
-
-    const type = document.createElement("div");
-    type.className = "analytics-file-type";
-    type.textContent = item.mediaType || "image";
-
-    info.appendChild(name);
-    info.appendChild(type);
-
-    const metrics = document.createElement("div");
-    metrics.className = "analytics-metrics";
-    metrics.innerHTML = `
-      <span class="metric-pill" title="File views">${item.views ?? 0} views</span>
-      <span class="metric-pill" title="Share link copies">${item.shares ?? 0} shares</span>
-      <span class="metric-pill" title="Share link visits">${item.shareVisits ?? 0} visits</span>
-    `;
-
-    row.appendChild(info);
-    row.appendChild(metrics);
-
-    row.addEventListener("click", () => {
-      const idx = state.filteredPhotos.findIndex((p) => p.id === item.fileId);
-      if (idx !== -1) {
-        closeAnalyticsModal();
-        openLightbox(idx);
-      }
-    });
-
-    elements.analyticsTopFiles.appendChild(row);
-  });
 }
