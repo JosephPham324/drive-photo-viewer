@@ -879,7 +879,7 @@ const ANALYTICS_SECRET_KEY = "driveGalleryAdminSecret";
 function trackAnalyticsEvent(fileId, eventType) {
   if (!fileId || !eventType) return;
   try {
-    fetch(`${API_BASE_URL}/api/analytics/event`, {
+    fetch(`${API_BASE_URL}/api/drive-gallery/analytics/event`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fileId, eventType }),
@@ -977,7 +977,7 @@ async function loadAnalyticsDashboard(secret) {
   elements.analyticsAuthError.classList.add("hidden");
 
   try {
-    const response = await fetch(`${API_BASE_URL}/api/analytics?top=25&days=14`, {
+    const response = await fetch(`${API_BASE_URL}/api/drive-gallery/analytics?top=25&days=14`, {
       headers: { "X-Admin-Secret": secret }
     });
 

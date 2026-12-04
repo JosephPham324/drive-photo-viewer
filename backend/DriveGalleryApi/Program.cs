@@ -359,7 +359,7 @@ static IResult? ValidateAdminSecret(HttpContext context, GoogleDriveOptions opti
 }
 
 // Track file view or share event from gallery UI
-app.MapPost("/api/analytics/event", (
+var recordAnalyticsHandler = (
     AnalyticsEventRequest request,
     IAnalyticsService analyticsService) =>
 {
@@ -375,12 +375,18 @@ app.MapPost("/api/analytics/event", (
     return recorded
         ? Results.Accepted()
         : Results.BadRequest(new { error = "Invalid analytics event payload." });
-})
-.RequireCors("AnalyticsCorsPolicy")
-.WithName("RecordAnalyticsEvent");
+};
+
+app.MapPost("/api/drive-gallery/analytics/event", recordAnalyticsHandler)
+    .RequireCors("AnalyticsCorsPolicy")
+    .WithName("RecordDriveGalleryAnalyticsEvent");
+
+app.MapPost("/api/analytics/event", recordAnalyticsHandler)
+    .RequireCors("AnalyticsCorsPolicy")
+    .WithName("RecordAnalyticsEvent");
 
 // Analytics summary endpoint (protected by X-Admin-Secret header)
-app.MapGet("/api/analytics", async (
+var getAnalyticsSummaryHandler = async (
     HttpContext context,
     IGoogleDriveService driveService,
     IAnalyticsService analyticsService,
@@ -409,9 +415,15 @@ app.MapGet("/api/analytics", async (
 
     var summary = analyticsService.GetSummary(galleryItems, top, days);
     return Results.Ok(summary);
-})
-.RequireCors("AdminCorsPolicy")
-.WithName("GetAnalyticsSummary");
+};
+
+app.MapGet("/api/drive-gallery/analytics", getAnalyticsSummaryHandler)
+    .RequireCors("AdminCorsPolicy")
+    .WithName("GetDriveGalleryAnalyticsSummary");
+
+app.MapGet("/api/analytics", getAnalyticsSummaryHandler)
+    .RequireCors("AdminCorsPolicy")
+    .WithName("GetAnalyticsSummary");
 
 // Cache invalidation endpoint (protected by X-Admin-Secret header)
 app.MapPost("/api/drive-gallery/invalidate", (

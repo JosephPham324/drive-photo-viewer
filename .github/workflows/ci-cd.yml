@@ -100,7 +100,7 @@ jobs:
               sudo systemctl stop "$SERVICE_NAME"
             fi
 
-            sudo rsync -av --delete --exclude='appsettings.Production.json' /tmp/drive-gallery-publish/ "$INSTALL_DIR/"
+            sudo rsync -av --delete --exclude='appsettings.Production.json' --exclude='data/' /tmp/drive-gallery-publish/ "$INSTALL_DIR/"
 
             sudo chown -R www-data:www-data "$INSTALL_DIR"
             sudo chmod 755 "$INSTALL_DIR"
@@ -114,8 +114,16 @@ jobs:
             rm -rf /tmp/drive-gallery-publish /tmp/drive-gallery.service
 
             sleep 3
-            sudo systemctl is-active --quiet "$SERVICE_NAME"
-            curl -sSf http://127.0.0.1:5050/health
+            if ! sudo systemctl is-active --quiet "$SERVICE_NAME"; then
+              echo "::error::Service $SERVICE_NAME failed to start. Recent logs:"
+              sudo journalctl -u "$SERVICE_NAME" -n 50 --no-pager || true
+              exit 1
+            fi
+            curl -sSf http://127.0.0.1:5050/health || {
+              echo "::error::Health check failed. Recent logs:"
+              sudo journalctl -u "$SERVICE_NAME" -n 50 --no-pager || true
+              exit 1
+            }
           EOF
 
   deploy-frontend:

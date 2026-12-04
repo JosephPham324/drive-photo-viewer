@@ -99,7 +99,7 @@ fi
 
 # 6. Copy new binaries to target directory
 echo "--> Syncing files to ${INSTALL_DIR}..."
-rsync -av --delete --exclude='appsettings.Production.json' "${TEMP_PUBLISH_DIR}/" "${INSTALL_DIR}/"
+rsync -av --delete --exclude='appsettings.Production.json' --exclude='data/' "${TEMP_PUBLISH_DIR}/" "${INSTALL_DIR}/"
 if [[ -f "${TEMP_PUBLISH_DIR}/appsettings.Production.json" ]]; then
     cp "${TEMP_PUBLISH_DIR}/appsettings.Production.json" "${INSTALL_DIR}/appsettings.Production.json"
 fi
