@@ -196,6 +196,85 @@
     </div>
   </div>
 
+  <!-- Analytics Modal -->
+  <div id="analyticsModal" class="analytics-modal hidden" role="dialog" aria-modal="true" aria-label="Gallery Analytics">
+    <div class="analytics-backdrop" id="analyticsBackdrop"></div>
+    <div class="analytics-dialog">
+      <div class="analytics-header">
+        <div>
+          <h2>Gallery Analytics</h2>
+          <p class="analytics-subtitle">File views, share link copies, and share link visits</p>
+        </div>
+        <div class="analytics-header-actions">
+          <button id="analyticsRefreshBtn" class="icon-btn hidden" type="button" title="Refresh analytics" aria-label="Refresh analytics">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 4v6h-6"></path>
+              <path d="M1 20v-6h6"></path>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+          <button id="analyticsLockBtn" class="btn btn-secondary btn-sm hidden" type="button">Lock</button>
+          <button id="analyticsCloseBtn" class="icon-btn" type="button" title="Close" aria-label="Close analytics">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Auth Gate -->
+      <form id="analyticsAuthForm" class="analytics-auth-form">
+        <label for="analyticsSecretInput">Admin Secret</label>
+        <p class="analytics-auth-hint">Enter the server <code>AdminSecret</code> to view gallery access &amp; share metrics.</p>
+        <div class="analytics-auth-row">
+          <input type="password" id="analyticsSecretInput" placeholder="Enter admin secret..." autocomplete="current-password" required>
+          <button type="submit" class="btn btn-primary">Unlock</button>
+        </div>
+        <p id="analyticsAuthError" class="analytics-error hidden"></p>
+      </form>
+
+      <!-- Dashboard Content -->
+      <div id="analyticsBody" class="analytics-body hidden">
+        <div class="analytics-kpi-grid">
+          <div class="analytics-kpi-card">
+            <span class="kpi-label">File Views</span>
+            <strong id="kpiTotalViews" class="kpi-value">0</strong>
+          </div>
+          <div class="analytics-kpi-card">
+            <span class="kpi-label">Share Copies</span>
+            <strong id="kpiTotalShares" class="kpi-value">0</strong>
+          </div>
+          <div class="analytics-kpi-card">
+            <span class="kpi-label">Share Visits</span>
+            <strong id="kpiTotalShareVisits" class="kpi-value">0</strong>
+          </div>
+          <div class="analytics-kpi-card">
+            <span class="kpi-label">Tracked Files</span>
+            <strong id="kpiTrackedFiles" class="kpi-value">0</strong>
+          </div>
+        </div>
+
+        <div class="analytics-section">
+          <div class="analytics-section-header">
+            <h3>Last 14 Days</h3>
+            <div class="analytics-legend">
+              <span><i class="legend-dot dot-views"></i>Views</span>
+              <span><i class="legend-dot dot-shares"></i>Shares</span>
+              <span><i class="legend-dot dot-visits"></i>Share Visits</span>
+            </div>
+          </div>
+          <div id="analyticsChart" class="analytics-chart"></div>
+        </div>
+
+        <div class="analytics-section">
+          <h3>Top Accessed &amp; Shared Files</h3>
+          <div id="analyticsTopFiles" class="analytics-top-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Loading Overlay -->
   <div id="loadingOverlay" class="loading-overlay hidden" role="status" aria-live="polite" aria-label="Loading gallery">
     <div class="loading-overlay-card">

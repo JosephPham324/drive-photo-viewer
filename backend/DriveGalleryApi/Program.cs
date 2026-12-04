@@ -20,8 +20,9 @@ builder.Services.AddHttpClient(GoogleDriveService.HttpClientName, client =>
 // Register Memory Cache
 builder.Services.AddMemoryCache();
 
-// Register Google Drive Service
+// Register Google Drive & Analytics Services
 builder.Services.AddScoped<IGoogleDriveService, GoogleDriveService>();
+builder.Services.AddSingleton<IAnalyticsService, JsonAnalyticsService>();
 
 // Configure Forwarded Headers for Nginx reverse proxy
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -45,11 +46,19 @@ builder.Services.AddCors(options =>
               .WithHeaders("Content-Type", "Accept");
     });
 
-    // Admin policy for cache invalidation
-    options.AddPolicy("AdminCorsPolicy", policy =>
+    // Public analytics event ingestion policy
+    options.AddPolicy("AnalyticsCorsPolicy", policy =>
     {
         policy.WithOrigins(allowedOrigins)
               .WithMethods("POST", "OPTIONS")
+              .WithHeaders("Content-Type", "Accept");
+    });
+
+    // Admin policy for cache invalidation and analytics dashboard
+    options.AddPolicy("AdminCorsPolicy", policy =>
+    {
+        policy.WithOrigins(allowedOrigins)
+              .WithMethods("GET", "POST", "OPTIONS")
               .WithHeaders("Content-Type", "Accept", "X-Admin-Secret");
     });
 });
@@ -178,6 +187,7 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
     string id,
     HttpContext httpContext,
     IGoogleDriveService driveService,
+    IAnalyticsService analyticsService,
     CancellationToken ct) =>
 {
     var allImages = await driveService.GetGalleryImagesAsync(ct);
@@ -186,6 +196,8 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
     {
         return Results.NotFound();
     }
+
+    analyticsService.TryRecordEvent(item.Id, "share_visit");
 
     var galleryOrigin = builder.Configuration["Gallery:PublicUrl"]
         ?? allowedOrigins.FirstOrDefault(o =>
@@ -312,17 +324,12 @@ app.MapGet("/api/drive-gallery/video/{id}", async (
 .RequireCors("GalleryCorsPolicy")
 .WithName("StreamDriveVideo");
 
-// Cache invalidation endpoint (protected by X-Admin-Secret header)
-app.MapPost("/api/drive-gallery/invalidate", (
-    HttpContext context,
-    IGoogleDriveService driveService,
-    IOptions<GoogleDriveOptions> options,
-    ILogger<Program> logger) =>
+static IResult? ValidateAdminSecret(HttpContext context, GoogleDriveOptions options, ILogger logger)
 {
-    var expectedSecret = options.Value.AdminSecret;
+    var expectedSecret = options.AdminSecret;
     if (string.IsNullOrWhiteSpace(expectedSecret))
     {
-        logger.LogWarning("Cache invalidation requested but GoogleDrive:AdminSecret is not configured.");
+        logger.LogWarning("Admin endpoint requested but GoogleDrive:AdminSecret is not configured.");
         return Results.Json(
             new { error = "Unauthorized", message = "Admin secret is not configured on the server." },
             statusCode: StatusCodes.Status401Unauthorized);
@@ -331,22 +338,92 @@ app.MapPost("/api/drive-gallery/invalidate", (
     if (!context.Request.Headers.TryGetValue("X-Admin-Secret", out var providedSecret) ||
         string.IsNullOrEmpty(providedSecret))
     {
-        logger.LogWarning("Cache invalidation rejected: Missing X-Admin-Secret header.");
+        logger.LogWarning("Admin endpoint rejected: Missing X-Admin-Secret header.");
         return Results.Json(
             new { error = "Unauthorized", message = "Missing X-Admin-Secret header." },
             statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    // Constant-time byte comparison to prevent timing attacks
     var expectedBytes = Encoding.UTF8.GetBytes(expectedSecret);
     var providedBytes = Encoding.UTF8.GetBytes(providedSecret.ToString());
 
     if (!CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
     {
-        logger.LogWarning("Cache invalidation rejected: Invalid X-Admin-Secret header.");
+        logger.LogWarning("Admin endpoint rejected: Invalid X-Admin-Secret header.");
         return Results.Json(
             new { error = "Unauthorized", message = "Invalid secret." },
             statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    return null;
+}
+
+// Track file view or share event from gallery UI
+app.MapPost("/api/analytics/event", (
+    AnalyticsEventRequest request,
+    IAnalyticsService analyticsService) =>
+{
+    if (request is null ||
+        string.IsNullOrWhiteSpace(request.FileId) ||
+        !(string.Equals(request.EventType, "view", StringComparison.OrdinalIgnoreCase) ||
+          string.Equals(request.EventType, "share", StringComparison.OrdinalIgnoreCase)))
+    {
+        return Results.BadRequest(new { error = "Invalid analytics event payload." });
+    }
+
+    var recorded = analyticsService.TryRecordEvent(request.FileId, request.EventType);
+    return recorded
+        ? Results.Accepted()
+        : Results.BadRequest(new { error = "Invalid analytics event payload." });
+})
+.RequireCors("AnalyticsCorsPolicy")
+.WithName("RecordAnalyticsEvent");
+
+// Analytics summary endpoint (protected by X-Admin-Secret header)
+app.MapGet("/api/analytics", async (
+    HttpContext context,
+    IGoogleDriveService driveService,
+    IAnalyticsService analyticsService,
+    IOptions<GoogleDriveOptions> options,
+    ILogger<Program> logger,
+    CancellationToken ct,
+    int top = 25,
+    int days = 14) =>
+{
+    var authFailure = ValidateAdminSecret(context, options.Value, logger);
+    if (authFailure is not null)
+    {
+        return authFailure;
+    }
+
+    IReadOnlyList<DriveFileDto> galleryItems;
+    try
+    {
+        galleryItems = await driveService.GetGalleryImagesAsync(ct);
+    }
+    catch (Exception ex)
+    {
+        logger.LogWarning(ex, "Could not enrich analytics summary with Drive metadata.");
+        galleryItems = Array.Empty<DriveFileDto>();
+    }
+
+    var summary = analyticsService.GetSummary(galleryItems, top, days);
+    return Results.Ok(summary);
+})
+.RequireCors("AdminCorsPolicy")
+.WithName("GetAnalyticsSummary");
+
+// Cache invalidation endpoint (protected by X-Admin-Secret header)
+app.MapPost("/api/drive-gallery/invalidate", (
+    HttpContext context,
+    IGoogleDriveService driveService,
+    IOptions<GoogleDriveOptions> options,
+    ILogger<Program> logger) =>
+{
+    var authFailure = ValidateAdminSecret(context, options.Value, logger);
+    if (authFailure is not null)
+    {
+        return authFailure;
     }
 
     driveService.InvalidateCache();

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using DriveGalleryApi.Models;
 using DriveGalleryApi.Services;
@@ -21,6 +22,7 @@ public class ApiEndpointsIntegrationTests : IClassFixture<WebApplicationFactory<
             builder.UseSetting("GoogleDrive:AdminSecret", "valid-admin-secret-test-token");
             builder.UseSetting("Cors:AllowedOrigins:0", "https://myuser.github.io");
             builder.UseSetting("Cors:AllowedOrigins:1", "http://localhost:5500");
+            builder.UseSetting("Analytics:DataPath", Path.Combine(Path.GetTempPath(), $"analytics-int-{Guid.NewGuid():N}.json"));
         });
     }
 
@@ -162,5 +164,62 @@ public class ApiEndpointsIntegrationTests : IClassFixture<WebApplicationFactory<
             => throw new GoogleDriveApiException("Google Drive returned 403 Forbidden");
 
         public void InvalidateCache() { }
+    }
+
+    [Fact]
+    public async Task AnalyticsSummary_MissingSecret_Returns401Unauthorized()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.GetAsync("/api/analytics");
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnalyticsEvent_RejectsInvalidEventType()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.PostAsJsonAsync("/api/analytics/event", new { fileId = "photo-1", eventType = "share_visit" });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnalyticsFlow_TracksViewsSharesAndShareVisits()
+    {
+        var factory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Analytics:DataPath", Path.Combine(Path.GetTempPath(), $"analytics-flow-{Guid.NewGuid():N}.json"));
+            builder.ConfigureServices(services =>
+            {
+                var descriptor = services.SingleOrDefault(d => d.ServiceType == typeof(IGoogleDriveService));
+                if (descriptor != null) services.Remove(descriptor);
+                services.AddScoped<IGoogleDriveService, MockSuccessDriveService>();
+            });
+        });
+
+        var client = factory.CreateClient();
+
+        var viewResp = await client.PostAsJsonAsync("/api/analytics/event", new { fileId = "photo-1", eventType = "view" });
+        Assert.Equal(HttpStatusCode.Accepted, viewResp.StatusCode);
+
+        var shareResp = await client.PostAsJsonAsync("/api/analytics/event", new { fileId = "photo-1", eventType = "share" });
+        Assert.Equal(HttpStatusCode.Accepted, shareResp.StatusCode);
+
+        var sharePageResp = await client.GetAsync("/api/drive-gallery/share/photo-1");
+        Assert.Equal(HttpStatusCode.OK, sharePageResp.StatusCode);
+
+        using var summaryReq = new HttpRequestMessage(HttpMethod.Get, "/api/analytics");
+        summaryReq.Headers.Add("X-Admin-Secret", "valid-admin-secret-test-token");
+        var summaryResp = await client.SendAsync(summaryReq);
+        Assert.Equal(HttpStatusCode.OK, summaryResp.StatusCode);
+
+        var json = await summaryResp.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(1, doc.RootElement.GetProperty("totalViews").GetInt64());
+        Assert.Equal(1, doc.RootElement.GetProperty("totalShares").GetInt64());
+        Assert.Equal(1, doc.RootElement.GetProperty("totalShareVisits").GetInt64());
+
+        var topFiles = doc.RootElement.GetProperty("topFiles");
+        Assert.Equal(1, topFiles.GetArrayLength());
+        Assert.Equal("mountains.jpg", topFiles[0].GetProperty("name").GetString());
     }
 }
