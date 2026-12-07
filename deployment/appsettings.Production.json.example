@@ -15,5 +15,10 @@
     "AllowedOrigins": [
       "https://<username>.github.io"
     ]
+  },
+  "Analytics": {
+    "UseDefaultBotFilters": true,
+    "IgnoredCidrs": [],
+    "IgnoredUserAgents": []
   }
 }

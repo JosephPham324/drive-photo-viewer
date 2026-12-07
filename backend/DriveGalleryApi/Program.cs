@@ -22,6 +22,7 @@ builder.Services.AddMemoryCache();
 
 // Register Google Drive & Analytics Services
 builder.Services.AddScoped<IGoogleDriveService, GoogleDriveService>();
+builder.Services.AddSingleton<IBotTrafficFilter, BotTrafficFilter>();
 builder.Services.AddSingleton<IAnalyticsService, JsonAnalyticsService>();
 
 // Configure Forwarded Headers for Nginx reverse proxy
@@ -188,6 +189,7 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
     HttpContext httpContext,
     IGoogleDriveService driveService,
     IAnalyticsService analyticsService,
+    IBotTrafficFilter botTrafficFilter,
     CancellationToken ct) =>
 {
     var allImages = await driveService.GetGalleryImagesAsync(ct);
@@ -197,7 +199,10 @@ app.MapGet("/api/drive-gallery/share/{id}", async (
         return Results.NotFound();
     }
 
-    analyticsService.TryRecordEvent(item.Id, "share_visit", GetClientIp(httpContext));
+    var clientIp = GetClientIp(httpContext);
+    var userAgent = httpContext.Request.Headers.UserAgent.ToString();
+    var botCategory = botTrafficFilter.ClassifyAutomatedTraffic(userAgent, clientIp);
+    analyticsService.TryRecordEvent(item.Id, "share_visit", clientIp, botCategory);
 
     var galleryOrigin = builder.Configuration["Gallery:PublicUrl"]
         ?? allowedOrigins.FirstOrDefault(o =>
@@ -389,7 +394,8 @@ static string GetClientIp(HttpContext context)
 var recordAnalyticsHandler = (
     HttpContext httpContext,
     AnalyticsEventRequest request,
-    IAnalyticsService analyticsService) =>
+    IAnalyticsService analyticsService,
+    IBotTrafficFilter botTrafficFilter) =>
 {
     if (request is null ||
         string.IsNullOrWhiteSpace(request.FileId) ||
@@ -399,7 +405,11 @@ var recordAnalyticsHandler = (
         return Results.BadRequest(new { error = "Invalid analytics event payload." });
     }
 
-    var recorded = analyticsService.TryRecordEvent(request.FileId, request.EventType, GetClientIp(httpContext));
+    var clientIp = GetClientIp(httpContext);
+    var userAgent = httpContext.Request.Headers.UserAgent.ToString();
+    var botCategory = botTrafficFilter.ClassifyAutomatedTraffic(userAgent, clientIp);
+
+    var recorded = analyticsService.TryRecordEvent(request.FileId, request.EventType, clientIp, botCategory);
     return recorded
         ? Results.Accepted()
         : Results.BadRequest(new { error = "Invalid analytics event payload." });
@@ -422,7 +432,8 @@ var getAnalyticsSummaryHandler = async (
     ILogger<Program> logger,
     CancellationToken ct,
     int top = 25,
-    int days = 14) =>
+    int days = 14,
+    bool includeBots = false) =>
 {
     var authFailure = ValidateAdminSecret(context, options.Value, logger);
     if (authFailure is not null)
@@ -441,7 +452,7 @@ var getAnalyticsSummaryHandler = async (
         galleryItems = Array.Empty<DriveFileDto>();
     }
 
-    var summary = analyticsService.GetSummary(galleryItems, top, days);
+    var summary = analyticsService.GetSummary(galleryItems, top, days, includeBots);
     return Results.Ok(summary);
 };
 

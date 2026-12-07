@@ -8,6 +8,9 @@ public sealed class FileAnalyticsStats
     public long Views { get; set; }
     public long Shares { get; set; }
     public long ShareVisits { get; set; }
+    public long BotViews { get; set; }
+    public long BotShares { get; set; }
+    public long BotShareVisits { get; set; }
     public DateTimeOffset? LastAccessedAt { get; set; }
 }
 
@@ -17,6 +20,8 @@ public sealed class IpAnalyticsStats
     public long Views { get; set; }
     public long Shares { get; set; }
     public long ShareVisits { get; set; }
+    public bool IsBot { get; set; }
+    public string? BotCategory { get; set; }
     public DateTimeOffset? FirstSeenAt { get; set; }
     public DateTimeOffset? LastSeenAt { get; set; }
 }
@@ -27,6 +32,8 @@ public sealed class AnalyticsRecentEvent
     public string Ip { get; set; } = "unknown";
     public string EventType { get; set; } = string.Empty;
     public string FileId { get; set; } = string.Empty;
+    public bool IsBot { get; set; }
+    public string? BotCategory { get; set; }
 }
 
 public sealed class DailyAnalyticsBucket
@@ -35,6 +42,9 @@ public sealed class DailyAnalyticsBucket
     public long Views { get; set; }
     public long Shares { get; set; }
     public long ShareVisits { get; set; }
+    public long BotViews { get; set; }
+    public long BotShares { get; set; }
+    public long BotShareVisits { get; set; }
 }
 
 public sealed class AnalyticsStoreData
@@ -43,6 +53,7 @@ public sealed class AnalyticsStoreData
     public Dictionary<string, DailyAnalyticsBucket> Daily { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, IpAnalyticsStats> Ips { get; set; } = new(StringComparer.Ordinal);
     public List<AnalyticsRecentEvent> RecentEvents { get; set; } = new();
+    public List<AnalyticsRecentEvent> RecentBotEvents { get; set; } = new();
 }
 
 public sealed record TopFileAnalyticsDto(
@@ -61,7 +72,9 @@ public sealed record TopIpAnalyticsDto(
     long Shares,
     long ShareVisits,
     DateTimeOffset? FirstSeenAt,
-    DateTimeOffset? LastSeenAt);
+    DateTimeOffset? LastSeenAt,
+    bool IsBot = false,
+    string? BotCategory = null);
 
 public sealed record RecentEventAnalyticsDto(
     DateTimeOffset Timestamp,
@@ -69,7 +82,9 @@ public sealed record RecentEventAnalyticsDto(
     string EventType,
     string FileId,
     string FileName,
-    string MediaType);
+    string MediaType,
+    bool IsBot = false,
+    string? BotCategory = null);
 
 public sealed record AnalyticsSummaryResponse(
     long TotalViews,
@@ -80,4 +95,7 @@ public sealed record AnalyticsSummaryResponse(
     IReadOnlyList<DailyAnalyticsBucket> Daily,
     IReadOnlyList<TopFileAnalyticsDto> TopFiles,
     IReadOnlyList<TopIpAnalyticsDto> TopIps,
-    IReadOnlyList<RecentEventAnalyticsDto> RecentEvents);
+    IReadOnlyList<RecentEventAnalyticsDto> RecentEvents,
+    long BotEventsCount = 0,
+    int BotIpsCount = 0,
+    bool IncludesBots = false);

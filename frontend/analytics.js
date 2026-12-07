@@ -8,6 +8,9 @@ const el = {
   secretInput: document.getElementById("secretInput"),
   authError: document.getElementById("authError"),
   dashboard: document.getElementById("dashboard"),
+  botsToggleLabel: document.getElementById("botsToggleLabel"),
+  includeBotsToggle: document.getElementById("includeBotsToggle"),
+  botsCountBadge: document.getElementById("botsCountBadge"),
   rangeSelect: document.getElementById("rangeSelect"),
   refreshBtn: document.getElementById("refreshBtn"),
   lockBtn: document.getElementById("lockBtn"),
@@ -42,6 +45,13 @@ document.addEventListener("DOMContentLoaded", () => {
     if (secret) loadDashboard(secret);
   });
 
+  if (el.includeBotsToggle) {
+    el.includeBotsToggle.addEventListener("change", () => {
+      const secret = sessionStorage.getItem(ANALYTICS_SECRET_KEY);
+      if (secret) loadDashboard(secret);
+    });
+  }
+
   el.lockBtn.addEventListener("click", () => {
     sessionStorage.removeItem(ANALYTICS_SECRET_KEY);
     showAuthGate();
@@ -58,6 +68,7 @@ document.addEventListener("DOMContentLoaded", () => {
 function showAuthGate(errorMessage = "") {
   el.authCard.classList.remove("hidden");
   el.dashboard.classList.add("hidden");
+  if (el.botsToggleLabel) el.botsToggleLabel.classList.add("hidden");
   el.rangeSelect.classList.add("hidden");
   el.refreshBtn.classList.add("hidden");
   el.lockBtn.classList.add("hidden");
@@ -78,9 +89,10 @@ async function loadDashboard(secret) {
   el.refreshBtn.classList.add("spinning");
 
   const days = parseInt(el.rangeSelect.value, 10) || 30;
+  const includeBots = Boolean(el.includeBotsToggle && el.includeBotsToggle.checked);
 
   try {
-    const response = await fetch(`${API_BASE_URL}/api/drive-gallery/analytics?top=50&days=${days}`, {
+    const response = await fetch(`${API_BASE_URL}/api/drive-gallery/analytics?top=50&days=${days}&includeBots=${includeBots}`, {
       headers: { "X-Admin-Secret": secret }
     });
 
@@ -99,6 +111,7 @@ async function loadDashboard(secret) {
 
     el.authCard.classList.add("hidden");
     el.dashboard.classList.remove("hidden");
+    if (el.botsToggleLabel) el.botsToggleLabel.classList.remove("hidden");
     el.rangeSelect.classList.remove("hidden");
     el.refreshBtn.classList.remove("hidden");
     el.lockBtn.classList.remove("hidden");
@@ -118,6 +131,9 @@ function renderDashboard(data, days) {
   el.kpiTotalShareVisits.textContent = (data.totalShareVisits ?? 0).toLocaleString();
   el.kpiTrackedFiles.textContent = (data.trackedFilesCount ?? 0).toLocaleString();
   el.kpiUniqueIps.textContent = (data.uniqueIpsCount ?? 0).toLocaleString();
+  if (el.botsCountBadge) {
+    el.botsCountBadge.textContent = (data.botEventsCount ?? 0).toLocaleString();
+  }
   el.chartTitle.textContent = `Daily Activity (Last ${days} Days)`;
 
   renderChart(data.daily || []);
@@ -234,6 +250,12 @@ function renderTopIps(topIps) {
     const ipEl = document.createElement("div");
     ipEl.className = "ip-address";
     ipEl.textContent = entry.ip || "unknown";
+    if (entry.isBot) {
+      const botPill = document.createElement("span");
+      botPill.className = "bot-badge";
+      botPill.textContent = entry.botCategory || "Crawler";
+      ipEl.appendChild(botPill);
+    }
 
     const seenEl = document.createElement("div");
     seenEl.className = "ip-seen";
@@ -274,6 +296,12 @@ function renderRecentEvents(events) {
     const tdIp = document.createElement("td");
     tdIp.className = "activity-ip";
     tdIp.textContent = ev.ip || "unknown";
+    if (ev.isBot) {
+      const botPill = document.createElement("span");
+      botPill.className = "bot-badge";
+      botPill.textContent = ev.botCategory || "Crawler";
+      tdIp.appendChild(botPill);
+    }
 
     const tdEvent = document.createElement("td");
     const badge = document.createElement("span");

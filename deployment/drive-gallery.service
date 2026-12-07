@@ -22,6 +22,9 @@ Environment=DOTNET_PRINT_TELEMETRY_MESSAGE=false
 # Environment=GoogleDrive__ApiKey=YOUR_API_KEY
 # Environment=GoogleDrive__FolderId=YOUR_FOLDER_ID
 # Environment=GoogleDrive__AdminSecret=YOUR_ADMIN_SECRET
+# Environment=Analytics__UseDefaultBotFilters=true
+# Environment=Analytics__IgnoredCidrs=2a03:2880::/32,198.51.100.10
+# Environment=Analytics__IgnoredUserAgents=facebookexternalhit,discordbot
 
 # Security sandbox hardening
 ProtectSystem=full

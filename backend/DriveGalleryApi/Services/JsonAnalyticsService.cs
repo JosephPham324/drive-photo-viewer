@@ -21,6 +21,7 @@ public sealed class JsonAnalyticsService : IAnalyticsService
     };
 
     private readonly string _dataPath;
+    private readonly IBotTrafficFilter _botTrafficFilter;
     private readonly ILogger<JsonAnalyticsService> _logger;
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _persistLock = new(1, 1);
@@ -31,18 +32,24 @@ public sealed class JsonAnalyticsService : IAnalyticsService
     public JsonAnalyticsService(
         IConfiguration configuration,
         IHostEnvironment env,
+        IBotTrafficFilter botTrafficFilter,
         ILogger<JsonAnalyticsService> logger)
     {
+        _botTrafficFilter = botTrafficFilter;
         _logger = logger;
         var configuredPath = configuration["Analytics:DataPath"];
         _dataPath = string.IsNullOrWhiteSpace(configuredPath)
             ? Path.Combine(env.ContentRootPath, "data", "analytics.json")
             : configuredPath;
 
-        _store = LoadFromDisk();
+        _store = LoadFromDisk(out var migrated);
+        if (migrated)
+        {
+            SchedulePersist();
+        }
     }
 
-    public bool TryRecordEvent(string fileId, string eventType, string? clientIp = null)
+    public bool TryRecordEvent(string fileId, string eventType, string? clientIp = null, string? botCategory = null)
     {
         if (string.IsNullOrWhiteSpace(fileId) || fileId.Length > 200)
         {
@@ -57,6 +64,8 @@ public sealed class JsonAnalyticsService : IAnalyticsService
         }
 
         var normalizedIp = NormalizeIp(clientIp);
+        var isBot = !string.IsNullOrWhiteSpace(botCategory);
+        var normalizedCategory = isBot ? botCategory!.Trim() : null;
         var now = DateTimeOffset.UtcNow;
         var dayKey = now.ToString("yyyy-MM-dd");
 
@@ -76,23 +85,38 @@ public sealed class JsonAnalyticsService : IAnalyticsService
 
             if (!_store.Ips.TryGetValue(normalizedIp, out var ipStats))
             {
-                ipStats = new IpAnalyticsStats { Ip = normalizedIp, FirstSeenAt = now };
+                ipStats = new IpAnalyticsStats
+                {
+                    Ip = normalizedIp,
+                    IsBot = isBot,
+                    BotCategory = normalizedCategory,
+                    FirstSeenAt = now
+                };
                 _store.Ips[normalizedIp] = ipStats;
             }
+            else if (isBot)
+            {
+                ipStats.IsBot = true;
+                ipStats.BotCategory ??= normalizedCategory;
+            }
 
-            IncrementCounters(fileStats, dailyBucket, ipStats, normalizedType, now);
+            IncrementCounters(fileStats, dailyBucket, ipStats, normalizedType, isBot, now);
 
-            _store.RecentEvents.Add(new AnalyticsRecentEvent
+            var recentEvent = new AnalyticsRecentEvent
             {
                 Timestamp = now,
                 Ip = normalizedIp,
                 EventType = normalizedType,
-                FileId = normalizedId
-            });
+                FileId = normalizedId,
+                IsBot = isBot,
+                BotCategory = normalizedCategory
+            };
 
-            if (_store.RecentEvents.Count > MaxRecentEvents)
+            var targetList = isBot ? _store.RecentBotEvents : _store.RecentEvents;
+            targetList.Add(recentEvent);
+            if (targetList.Count > MaxRecentEvents)
             {
-                _store.RecentEvents.RemoveRange(0, _store.RecentEvents.Count - MaxRecentEvents);
+                targetList.RemoveRange(0, targetList.Count - MaxRecentEvents);
             }
         }
 
@@ -103,7 +127,8 @@ public sealed class JsonAnalyticsService : IAnalyticsService
     public AnalyticsSummaryResponse GetSummary(
         IReadOnlyList<DriveFileDto> galleryItems,
         int topCount = 25,
-        int days = 14)
+        int days = 14,
+        bool includeBots = false)
     {
         var itemLookup = galleryItems.ToDictionary(i => i.Id, i => i, StringComparer.Ordinal);
         var safeTop = Math.Clamp(topCount, 1, 100);
@@ -122,6 +147,9 @@ public sealed class JsonAnalyticsService : IAnalyticsService
                 Views = f.Views,
                 Shares = f.Shares,
                 ShareVisits = f.ShareVisits,
+                BotViews = f.BotViews,
+                BotShares = f.BotShares,
+                BotShareVisits = f.BotShareVisits,
                 LastAccessedAt = f.LastAccessedAt
             }).ToList();
 
@@ -132,7 +160,10 @@ public sealed class JsonAnalyticsService : IAnalyticsService
                     Date = kv.Value.Date,
                     Views = kv.Value.Views,
                     Shares = kv.Value.Shares,
-                    ShareVisits = kv.Value.ShareVisits
+                    ShareVisits = kv.Value.ShareVisits,
+                    BotViews = kv.Value.BotViews,
+                    BotShares = kv.Value.BotShares,
+                    BotShareVisits = kv.Value.BotShareVisits
                 },
                 StringComparer.Ordinal);
 
@@ -142,11 +173,17 @@ public sealed class JsonAnalyticsService : IAnalyticsService
                 Views = ip.Views,
                 Shares = ip.Shares,
                 ShareVisits = ip.ShareVisits,
+                IsBot = ip.IsBot,
+                BotCategory = ip.BotCategory,
                 FirstSeenAt = ip.FirstSeenAt,
                 LastSeenAt = ip.LastSeenAt
             }).ToList();
 
-            recentSnapshots = _store.RecentEvents
+            IEnumerable<AnalyticsRecentEvent> eventSource = includeBots
+                ? _store.RecentEvents.Concat(_store.RecentBotEvents)
+                : _store.RecentEvents;
+
+            recentSnapshots = eventSource
                 .OrderByDescending(e => e.Timestamp)
                 .Take(100)
                 .ToList();
@@ -155,44 +192,78 @@ public sealed class JsonAnalyticsService : IAnalyticsService
         long totalViews = 0;
         long totalShares = 0;
         long totalShareVisits = 0;
+        long fileBotEvents = 0;
 
+        var activeFiles = new List<(FileAnalyticsStats Stat, long Views, long Shares, long ShareVisits)>();
         foreach (var stat in fileSnapshots)
         {
-            totalViews += stat.Views;
-            totalShares += stat.Shares;
-            totalShareVisits += stat.ShareVisits;
+            fileBotEvents += stat.BotViews + stat.BotShares + stat.BotShareVisits;
+
+            var views = includeBots ? stat.Views + stat.BotViews : stat.Views;
+            var shares = includeBots ? stat.Shares + stat.BotShares : stat.Shares;
+            var shareVisits = includeBots ? stat.ShareVisits + stat.BotShareVisits : stat.ShareVisits;
+
+            if (views + shares + shareVisits > 0)
+            {
+                totalViews += views;
+                totalShares += shares;
+                totalShareVisits += shareVisits;
+                activeFiles.Add((stat, views, shares, shareVisits));
+            }
         }
+
+        var botIpsCount = ipSnapshots.Count(ip => ip.IsBot);
+        var ipBotEvents = ipSnapshots.Where(ip => ip.IsBot).Sum(ip => ip.Views + ip.Shares + ip.ShareVisits);
+        var botEventsCount = Math.Max(fileBotEvents, ipBotEvents);
+
+        var visibleIps = includeBots
+            ? ipSnapshots
+            : ipSnapshots.Where(ip => !ip.IsBot).ToList();
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var dailyList = new List<DailyAnalyticsBucket>(safeDays);
         for (var i = safeDays - 1; i >= 0; i--)
         {
             var dateStr = today.AddDays(-i).ToString("yyyy-MM-dd");
-            dailyList.Add(dailySnapshots.TryGetValue(dateStr, out var bucket)
-                ? bucket
-                : new DailyAnalyticsBucket { Date = dateStr });
+            if (dailySnapshots.TryGetValue(dateStr, out var bucket))
+            {
+                dailyList.Add(new DailyAnalyticsBucket
+                {
+                    Date = dateStr,
+                    Views = includeBots ? bucket.Views + bucket.BotViews : bucket.Views,
+                    Shares = includeBots ? bucket.Shares + bucket.BotShares : bucket.Shares,
+                    ShareVisits = includeBots ? bucket.ShareVisits + bucket.BotShareVisits : bucket.ShareVisits,
+                    BotViews = bucket.BotViews,
+                    BotShares = bucket.BotShares,
+                    BotShareVisits = bucket.BotShareVisits
+                });
+            }
+            else
+            {
+                dailyList.Add(new DailyAnalyticsBucket { Date = dateStr });
+            }
         }
 
-        var topFiles = fileSnapshots
+        var topFiles = activeFiles
             .OrderByDescending(f => f.Views + f.Shares + f.ShareVisits)
-            .ThenByDescending(f => f.LastAccessedAt)
+            .ThenByDescending(f => f.Stat.LastAccessedAt)
             .Take(safeTop)
             .Select(f =>
             {
-                itemLookup.TryGetValue(f.FileId, out var meta);
+                itemLookup.TryGetValue(f.Stat.FileId, out var meta);
                 return new TopFileAnalyticsDto(
-                    f.FileId,
-                    meta?.Name ?? f.FileId,
+                    f.Stat.FileId,
+                    meta?.Name ?? f.Stat.FileId,
                     meta?.MediaType ?? "image",
                     meta?.ThumbnailUrl ?? string.Empty,
                     f.Views,
                     f.Shares,
                     f.ShareVisits,
-                    f.LastAccessedAt);
+                    f.Stat.LastAccessedAt);
             })
             .ToList();
 
-        var topIps = ipSnapshots
+        var topIps = visibleIps
             .OrderByDescending(ip => ip.Views + ip.Shares + ip.ShareVisits)
             .ThenByDescending(ip => ip.LastSeenAt)
             .Take(safeTop)
@@ -202,7 +273,9 @@ public sealed class JsonAnalyticsService : IAnalyticsService
                 ip.Shares,
                 ip.ShareVisits,
                 ip.FirstSeenAt,
-                ip.LastSeenAt))
+                ip.LastSeenAt,
+                ip.IsBot,
+                ip.BotCategory))
             .ToList();
 
         var recentEvents = recentSnapshots
@@ -215,7 +288,9 @@ public sealed class JsonAnalyticsService : IAnalyticsService
                     e.EventType,
                     e.FileId,
                     meta?.Name ?? e.FileId,
-                    meta?.MediaType ?? "image");
+                    meta?.MediaType ?? "image",
+                    e.IsBot,
+                    e.BotCategory);
             })
             .ToList();
 
@@ -223,12 +298,15 @@ public sealed class JsonAnalyticsService : IAnalyticsService
             totalViews,
             totalShares,
             totalShareVisits,
-            fileSnapshots.Count,
-            ipSnapshots.Count,
+            activeFiles.Count,
+            visibleIps.Count,
             dailyList,
             topFiles,
             topIps,
-            recentEvents);
+            recentEvents,
+            botEventsCount,
+            botIpsCount,
+            includeBots);
     }
 
     private static string NormalizeIp(string? rawIp)
@@ -244,6 +322,7 @@ public sealed class JsonAnalyticsService : IAnalyticsService
         DailyAnalyticsBucket dailyBucket,
         IpAnalyticsStats ipStats,
         string eventType,
+        bool isBot,
         DateTimeOffset now)
     {
         fileStats.LastAccessedAt = now;
@@ -252,25 +331,50 @@ public sealed class JsonAnalyticsService : IAnalyticsService
         switch (eventType)
         {
             case "view":
-                fileStats.Views++;
-                dailyBucket.Views++;
+                if (isBot)
+                {
+                    fileStats.BotViews++;
+                    dailyBucket.BotViews++;
+                }
+                else
+                {
+                    fileStats.Views++;
+                    dailyBucket.Views++;
+                }
                 ipStats.Views++;
                 break;
             case "share":
-                fileStats.Shares++;
-                dailyBucket.Shares++;
+                if (isBot)
+                {
+                    fileStats.BotShares++;
+                    dailyBucket.BotShares++;
+                }
+                else
+                {
+                    fileStats.Shares++;
+                    dailyBucket.Shares++;
+                }
                 ipStats.Shares++;
                 break;
             case "share_visit":
-                fileStats.ShareVisits++;
-                dailyBucket.ShareVisits++;
+                if (isBot)
+                {
+                    fileStats.BotShareVisits++;
+                    dailyBucket.BotShareVisits++;
+                }
+                else
+                {
+                    fileStats.ShareVisits++;
+                    dailyBucket.ShareVisits++;
+                }
                 ipStats.ShareVisits++;
                 break;
         }
     }
 
-    private AnalyticsStoreData LoadFromDisk()
+    private AnalyticsStoreData LoadFromDisk(out bool migrated)
     {
+        migrated = false;
         try
         {
             if (!File.Exists(_dataPath))
@@ -282,12 +386,69 @@ public sealed class JsonAnalyticsService : IAnalyticsService
             var loaded = JsonSerializer.Deserialize<AnalyticsStoreData>(json, JsonOptions);
             if (loaded is null) return new AnalyticsStoreData();
 
+            var ips = new Dictionary<string, IpAnalyticsStats>(loaded.Ips ?? new(), StringComparer.Ordinal);
+            var reclassifiedIps = 0;
+            foreach (var kv in ips)
+            {
+                if (!kv.Value.IsBot)
+                {
+                    var category = _botTrafficFilter.ClassifyCrawlerIp(kv.Key);
+                    if (category is not null)
+                    {
+                        kv.Value.IsBot = true;
+                        kv.Value.BotCategory = category;
+                        reclassifiedIps++;
+                    }
+                }
+            }
+
+            var humanEvents = new List<AnalyticsRecentEvent>();
+            var botEvents = new List<AnalyticsRecentEvent>(loaded.RecentBotEvents ?? new());
+            var reclassifiedEvents = 0;
+
+            foreach (var ev in loaded.RecentEvents ?? new List<AnalyticsRecentEvent>())
+            {
+                var category = ev.IsBot
+                    ? (ev.BotCategory ?? "Bot / Crawler")
+                    : _botTrafficFilter.ClassifyCrawlerIp(ev.Ip);
+
+                if (category is not null)
+                {
+                    ev.IsBot = true;
+                    ev.BotCategory = category;
+                    botEvents.Add(ev);
+                    reclassifiedEvents++;
+                }
+                else
+                {
+                    humanEvents.Add(ev);
+                }
+            }
+
+            if (botEvents.Count > MaxRecentEvents)
+            {
+                botEvents = botEvents
+                    .OrderBy(e => e.Timestamp)
+                    .TakeLast(MaxRecentEvents)
+                    .ToList();
+            }
+
+            if (reclassifiedIps > 0 || reclassifiedEvents > 0)
+            {
+                migrated = true;
+                _logger.LogInformation(
+                    "Categorized {ReclassifiedIps} existing crawler IPs and {ReclassifiedEvents} crawler events in analytics store.",
+                    reclassifiedIps,
+                    reclassifiedEvents);
+            }
+
             return new AnalyticsStoreData
             {
                 Files = new Dictionary<string, FileAnalyticsStats>(loaded.Files ?? new(), StringComparer.Ordinal),
                 Daily = new Dictionary<string, DailyAnalyticsBucket>(loaded.Daily ?? new(), StringComparer.Ordinal),
-                Ips = new Dictionary<string, IpAnalyticsStats>(loaded.Ips ?? new(), StringComparer.Ordinal),
-                RecentEvents = loaded.RecentEvents ?? new List<AnalyticsRecentEvent>()
+                Ips = ips,
+                RecentEvents = humanEvents,
+                RecentBotEvents = botEvents
             };
         }
         catch (Exception ex)
